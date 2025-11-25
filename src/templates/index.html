@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>基于BERT的中文情感分析系统</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="dns-prefetch" href="https://cdn.jsdelivr.net">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #f6f9ff;
+      --card: #ffffff;
+      --accent: #2563eb; /* blue-600 */
+      --accent-2: #60a5fa; /* blue-400 */
+      --text: #0f172a; /* slate-900 */
+      --muted: #475569; /* slate-600 */
+      --border: #e2e8f0; /* slate-200 */
+      --danger: #ef4444; /* red-500 */
+      --th-bg: #eff6ff;
+      --heat-r: 37; /* 0x25 */
+      --heat-g: 99; /* 0x63 */
+      --heat-b: 235; /* 0xeb */
+    }
+    [data-theme="dark"]:root {
+      --bg: #0b1020;
+      --card: #151a2c;
+      --accent: #4f7cff;
+      --accent-2: #00c6ae;
+      --text: #e6e8ef;
+      --muted: #a6abc2;
+      --border: #242a40;
+      --danger: #ff6b6b;
+      --th-bg: #12172b;
+      --heat-r: 79; /* 0x4f */
+      --heat-g: 124; /* 0x7c */
+      --heat-b: 255; /* 0xff */
+    }
+    * { box-sizing: border-box; }
+    body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, 'Noto Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif; background: radial-gradient(1000px 600px at 20% -10%, rgba(37,99,235,.08), transparent), radial-gradient(900px 500px at 90% 0, rgba(96,165,250,.12), transparent), var(--bg); color: var(--text); margin: 0; }
+    .container { max-width: 980px; margin: 0 auto; padding: 32px 20px 60px; }
+    .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; text-align: left; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 32px; height: 32px; border-radius: 50%; border: 2px solid var(--accent); background: #fff; object-fit: cover; padding: 2px; box-shadow: 0 2px 6px rgba(2,6,23,.06); }
+    .title { font-size: 30px; letter-spacing: .5px; margin: 0; font-weight: 800; background: linear-gradient(135deg,#0f172a,#2563eb); -webkit-background-clip: text; color: transparent; }
+    .subtitle { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+    .theme-toggle { background: #ffffff; color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 8px 10px; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; box-shadow: 0 2px 8px rgba(2,6,23,.06); }
+    .theme-toggle .icon { font-size: 14px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: 0 10px 30px rgba(2,6,23,.06); }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .row.single { grid-template-columns: 1fr; }
+    .hero { display: flex; justify-content: center; margin: 8px 0 18px; }
+    .search { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 800px; background: #ffffff; border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; box-shadow: 0 6px 18px rgba(2,6,23,.05); }
+    .search input { flex: 1; background: transparent; border: none; outline: none; color: var(--text); font-size: 16px; }
+    .search .btn { white-space: nowrap; }
+    .recent { margin-top: 18px; }
+    .recent h3 { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
+    .recent table { border-color: var(--border); background: #ffffff; }
+    .recent table th, .recent table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+    .recent table td.text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .recent .link { background: none; border: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; text-align: left; }
+    .recent .link:hover { text-decoration: underline; }
+    .toggle-bar { display:flex; justify-content: space-between; align-items:center; margin-bottom: 6px; }
+    .tiny-btn { background: #ffffff; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font-size: 12px; cursor: pointer; box-shadow: 0 2px 8px rgba(2,6,23,.04); }
+    .img-panel { display:flex; justify-content:center; align-items:center; height: 220px; }
+    .recent .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .history-box { max-height: 360px; overflow-y: auto; }
+    @media (max-width: 900px) { .row { grid-template-columns: 1fr; } }
+    .form-group { margin: 8px 0 0; }
+    .radio { color: var(--muted); font-size: 13px; }
+    textarea { width: 100%; min-height: 120px; resize: vertical; color: var(--text); background: #ffffff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; outline: none; box-shadow: inset 0 1px 0 rgba(2,6,23,.04); }
+    input[type=file] { width: 100%; color: var(--muted); background: #ffffff; border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .actions { display: flex; gap: 12px; margin-top: 12px; }
+    .btn { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: white; border: 0; border-radius: 10px; padding: 10px 14px; font-weight: 600; cursor: pointer; box-shadow: 0 8px 20px rgba(37,99,235,.25); }
+    .btn.secondary { background: #ffffff; color: var(--text); border: 1px solid var(--border); box-shadow: 0 1px 2px rgba(2,6,23,.04); }
+    .flash { color: var(--danger); margin: 6px 0 0; }
+    .toast { position: fixed; right: 16px; bottom: 16px; background: #1e293b; color: #fff; padding: 10px 12px; border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.15); display: none; }
+    .progress { height: 8px; background: #f1f5f9; border:1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .progress > div { height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #60a5fa); }
+    .result { margin-top: 16px; }
+    table { width: 100%; border-collapse: collapse; background: #ffffff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+    th, td { border-bottom: 1px solid var(--border); padding: 10px 12px; font-size: 14px; }
+    th { background: var(--th-bg); text-align: left; color: var(--text); font-weight: 700; }
+    tr:last-child td { border-bottom: none; }
+    .footer { color: var(--muted); font-size: 12px; margin-top: 20px; }
+    .tabs { display: flex; gap: 8px; margin: 8px 0 16px; }
+    .tab { padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); text-decoration: none; background: #ffffff; box-shadow: 0 1px 2px rgba(2,6,23,.04); }
+    .tab.active { color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; }
+    .control { background: #ffffff; border:1px solid var(--border); border-radius:8px; padding:8px; color: var(--text); }
+    [data-theme="dark"] .control { background: #0f1426; border-color: #242a40; color: #e6e8ef; }
+    .control:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+    .report { white-space: pre-wrap; background: var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace; font-size: 13px; line-height: 1.5; }
+  </style>
+  
+  </head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="brand">
+        {% if (logo_path or '') %}
+        <img class="logo" src="{{ url_for('static', filename=logo_path) }}" alt="logo" onerror="this.style.display='none'" />
+        {% endif %}
+        <div>
+          <h1 class="title">基于BERT的中文情感分析系统</h1>
+        </div>
+      </div>
+      <button id="themeToggle" class="theme-toggle" type="button" aria-label="切换主题"><span class="icon" id="themeIcon">🌙</span><span id="themeText">深色</span></button>
+    </div>
+
+    <div class="hero">
+      <form method="post" enctype="multipart/form-data" style="width:100%; max-width: 900px;">
+        <div class="search">
+          <input id="text" name="text" placeholder="在此输入中文句子..." value="{{ text or '' }}" />
+          <button class="btn" type="submit">分析一下</button>
+        </div>
+      </form>
+    </div>
+
+  {% with messages = get_flashed_messages() %}
+    {% if messages %}
+      <div class="flash">{{ messages[0] }}</div>
+    {% endif %}
+  {% endwith %}
+
+    <div class="tabs">
+      <a class="tab {{ 'active' if (active_tab or 'single') == 'single' else '' }}" href="/?tab=single">单文本</a>
+      <a class="tab {{ 'active' if active_tab == 'batch' else '' }}" href="/?tab=batch">批量</a>
+      <a class="tab {{ 'active' if active_tab == 'history' else '' }}" href="/?tab=history">历史日志</a>
+      <a class="tab {{ 'active' if active_tab == 'eval' else '' }}" href="/?tab=eval">评测</a>
+    </div>
+
+    {% if (active_tab or 'single') == 'single' %}
+      <div class="row {{ 'single' if label_id is not defined else '' }}">
+        <div class="card">
+          <div class="recent">
+            <div class="toggle-bar">
+              <h3 style="margin:0;">最近 10 条</h3>
+              {% if sentiment_img is defined %}
+              <button id="toggleViewBtn" class="tiny-btn" type="button">返回</button>
+              {% endif %}
+            </div>
+            <div id="historyView" style="display: {{ 'none' if sentiment_img is defined else 'block' }};">
+              {% if recent_history and recent_history|length > 0 %}
+              <div class="two-col">
+                <div>
+                  <table>
+                    <thead><tr><th>文本</th></tr></thead>
+                    <tbody>
+                      {% for row in recent_history[:5] %}
+                      <tr>
+                        <td class="text" title="{{ row.text }}">
+                          <form method="post" style="margin:0;">
+                            <input type="hidden" name="text" value="{{ row.text }}" />
+                            <button class="link" type="submit" title="点击分析">{{ row.text }}</button>
+                          </form>
+                        </td>
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+                <div>
+                  <table>
+                    <thead><tr><th>文本</th></tr></thead>
+                    <tbody>
+                      {% for row in recent_history[5:10] %}
+                      <tr>
+                        <td class="text" title="{{ row.text }}">
+                          <form method="post" style="margin:0;">
+                            <input type="hidden" name="text" value="{{ row.text }}" />
+                            <button class="link" type="submit" title="点击分析">{{ row.text }}</button>
+                          </form>
+                        </td>
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+              {% else %}
+                <div class="flash">暂无记录</div>
+              {% endif %}
+            </div>
+            <div id="imageView" style="display: {{ 'block' if sentiment_img is defined else 'none' }};">
+              {% if sentiment_img is defined %}
+              <div class="img-panel">
+                <img src="{{ url_for('static', filename=sentiment_img) }}" alt="sentiment" style="height:100%; max-height: 200px; object-fit:contain; filter: drop-shadow(0 6px 20px rgba(0,0,0,.35));"/>
+              </div>
+              {% endif %}
+            </div>
+          {% if home_stats %}
+          <div style="margin-top: 12px; display:grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
+            <div class="card" style="padding: 12px;">
+              <div style="color: var(--muted); font-size: 12px;">总处理文本数</div>
+              <div style="font-size: 20px; font-weight:700;">{{ home_stats.total }}</div>
+            </div>
+            <div class="card" style="padding: 12px;">
+              <div style="color: var(--muted); font-size: 12px;">平均反应速度(s)</div>
+              <div style="font-size: 20px; font-weight:700;">{{ ((home_stats.avg_resp / 1000)|round(2)) if home_stats.avg_resp is not none else '-' }}</div>
+            </div>
+            <div class="card" style="padding: 12px;">
+              <div style="color: var(--muted); font-size: 12px;">平均精度</div>
+              <div style="font-size: 20px; font-weight:700;">{{ (home_stats.avg_conf|round(3)) if home_stats.avg_conf is not none else '-' }}</div>
+            </div>
+          </div>
+          {% endif %}
+          </div>
+        </div>
+        <div class="card" style="display: {{ 'block' if label_id is defined else 'none' }};">
+          <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">置信度</div>
+          <canvas id="singleProbs" height="200"></canvas>
+          {% if prob_labels is defined and prob_values is defined %}
+          <script>
+            (function(){
+              const labels = {{ prob_labels|tojson }};
+              const values = {{ prob_values|tojson }};
+              const vivid = ['#2563eb','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16','#0ea5e9','#f97316'];
+              const colors = vivid.slice(0, labels.length);
+              const ctx = document.getElementById('singleProbs');
+              if (ctx) new Chart(ctx, {
+                type: 'bar',
+                data: { labels, datasets: [{ label: '概率', data: values, backgroundColor: colors }] },
+                options: { responsive: true, scales: { y: { min: 0, max: 1 } }, plugins: { legend: { display: false } } }
+              });
+            })();
+          </script>
+          {% endif %}
+          {% if inline_heat %}
+          <div style="margin-top: 10px; background: rgba(37,99,235,.06); border:1px solid var(--border); border-radius:10px; padding:8px; line-height:1.9;">
+            {% for t in inline_heat %}
+              {% set op = 0.12 + 0.88*(t.w) %}
+              <span style="background: rgba(var(--heat-r), var(--heat-g), var(--heat-b), {{ '%.3f'|format(op) }}); color: #0f172a; padding:2px 3px; border-radius:4px; margin:1px;">{{ t.ch }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+      </div>
+    {% elif active_tab == 'batch' %}
+      <div class="card">
+        <form id="batchForm" method="post" enctype="multipart/form-data">
+          <div class="form-group">
+            <input id="file" name="file" type="file" accept=".txt,.csv" />
+          </div>
+          <div class="actions">
+            <button id="uploadBtn" class="btn" type="submit">上传并预测</button>
+            <button class="btn secondary" type="reset">重置</button>
+          </div>
+          <div style="margin-top:10px;">
+            <div class="progress" id="uploadProgress" style="display:none;"><div></div></div>
+          </div>
+          {% with messages = get_flashed_messages() %}
+            {% if messages %}
+              <div class="flash">{{ messages[0] }}</div>
+            {% endif %}
+          {% endwith %}
+        </form>
+      </div>
+      {% if batch_wordcloud %}
+      <div class="card" style="margin-top: 16px;">
+        <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">词云</div>
+        <div style="display:flex; justify-content:center;">
+          <img src="{{ url_for('static', filename=batch_wordcloud) }}" alt="wordcloud" style="max-width:100%; height:auto;" />
+        </div>
+        {% if batch_download %}
+        <div class="actions" style="margin-top: 12px;">
+          <a class="btn secondary" href="{{ url_for('download_batch', filename=batch_download) }}">下载预测结果CSV</a>
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% if batch_results is defined %}
+      <div class="row" style="margin-top: 16px;">
+        {% if batch_label_ratios %}
+        <div class="card">
+          <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">类别占比</div>
+          <canvas id="batchLabelRatio" height="160"></canvas>
+        </div>
+        <div class="card">
+          <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">所选类别文本</div>
+          <div id="batchLabelTexts" style="max-height: 300px; overflow-y: auto; background:#ffffff; border:1px solid var(--border); border-radius:10px; padding:8px;">
+            <div style="color: var(--muted);">点击左侧环形图中的类别查看该类文本</div>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+      <script>
+        (function(){
+          const items = {{ (batch_label_ratios or [])|tojson }};
+          const textsByLabel = {{ (batch_texts_by_label or {})|tojson }};
+          const labels = items.map(x => x.label);
+          const values = items.map(x => +(x.ratio*100).toFixed(2));
+          const colors = ['#2563eb','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16','#0ea5e9','#f97316'];
+          const ctx = document.getElementById('batchLabelRatio');
+          const listBox = document.getElementById('batchLabelTexts');
+          function renderList(label){
+            if(!listBox) return;
+            const arr = (textsByLabel && textsByLabel[label]) ? textsByLabel[label] : [];
+            if(!arr.length){ listBox.innerHTML = '<div style="color: var(--muted);">该类别暂无文本</div>'; return; }
+            const html = arr.map((t,idx)=>`<div style="padding:6px 8px; border-bottom:1px solid var(--border); color:#0f172a;">${idx+1}. ${t}</div>`).join('');
+            listBox.innerHTML = html;
+          }
+          if (ctx && labels.length) {
+            const chart = new Chart(ctx, {
+              type: 'doughnut',
+              data: { labels, datasets: [{ data: values, backgroundColor: colors.slice(0, labels.length), hoverOffset: 6 }] },
+              options: {
+                responsive: true,
+                plugins: {
+                  legend: {
+                    position: 'bottom',
+                    onClick: function(e, legendItem, legend){
+                      const idx = legendItem.index;
+                      const label = labels[idx];
+                      renderList(label);
+                    }
+                  }
+                },
+                onClick: null
+              }
+            });
+            // Canvas click fallback: robustly fetch nearest arc
+            try {
+              ctx.addEventListener('click', function(evt){
+                const els = chart.getElementsAtEventForMode(evt, 'nearest', { intersect: true }, true);
+                if(!els || !els.length) return;
+                const el = els[0];
+                const idx = (typeof el.index === 'number') ? el.index : (typeof el.dataIndex === 'number' ? el.dataIndex : (el._index || 0));
+                const label = labels[idx];
+                renderList(label);
+              });
+            } catch(e) {}
+            // 默认展示占比最高的类别
+            try {
+              if(values.length){
+                const maxIdx = values.reduce((bi,v,i)=> v>values[bi]?i:bi, 0);
+                renderList(labels[maxIdx]);
+              }
+            } catch(e){}
+          }
+        })();
+      </script>
+      {% endif %}
+      {% if batch_results is defined %}{% endif %}
+    {% elif active_tab == 'history' %}
+      <div class="card">
+        <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">历史日志</div>
+        <form method="get" action="/" style="display:grid; grid-template-columns: 1fr 1fr 1fr 1fr 100px; gap: 8px; margin-bottom: 12px;">
+          <input type="hidden" name="tab" value="history" />
+          <input name="q" placeholder="搜索文本..." value="{{ q or '' }}" class="control" />
+          <select name="label" class="control">
+            <option value="">全部标签</option>
+            {% for opt in (label_options or []) %}
+              <option value="{{ opt }}" {% if label == opt %}selected{% endif %}>{{ opt }}</option>
+            {% endfor %}
+          </select>
+          <input type="date" name="start" value="{{ start or '' }}" class="control" />
+          <input type="date" name="end" value="{{ end or '' }}" class="control" />
+          <button class="btn secondary" type="submit">筛选</button>
+        </form>
+        {% if history_all is defined and history_all|length > 0 %}
+          <div class="history-box">
+          <div style="display:flex; justify-content: flex-end; gap:8px; margin-bottom:8px;">
+            <form method="post" action="/history/clear" onsubmit="return confirm('确定清空全部历史记录？此操作不可撤销。');" style="margin:0;">
+              <button class="btn secondary" type="submit">清空全部</button>
+            </form>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>#</th>
+                <th>文本</th>
+                <th>label_id</th>
+                <th>label</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for row in history %}
+              <tr>
+                <td>{{ row.timestamp or '-' }}</td>
+                <td>{{ row.idx }}</td>
+                <td>{{ row.text }}</td>
+                <td>{{ row.label_id }}</td>
+                <td>{{ row.label_name }}</td>
+                <td>
+                  <form method="post" action="/history/delete" onsubmit="return confirm('确定删除该条记录？');" style="margin:0;">
+                    <input type="hidden" name="timestamp" value="{{ row.timestamp or '' }}" />
+                    <input type="hidden" name="idx" value="{{ row.idx or '' }}" />
+                    <input type="hidden" name="text" value="{{ row.text or '' }}" />
+                    <button class="tiny-btn" type="submit">删除</button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          </div>
+          <div style="display:flex; justify-content: space-between; align-items:center; margin-top: 10px;">
+            <div class="subtitle">共 {{ total }} 条，当前第 {{ page }} / {{ pages }} 页</div>
+            <div style="display:flex; gap:8px;">
+              {% set base = '/?tab=history' %}
+              <a class="tab" href="{{ base }}&page=1&per_page={{ per_page }}&q={{ q or '' }}&label={{ label or '' }}&start={{ start or '' }}&end={{ end or '' }}">首页</a>
+              <a class="tab" href="{{ base }}&page={{ 1 if page<=1 else (page-1) }}&per_page={{ per_page }}&q={{ q or '' }}&label={{ label or '' }}&start={{ start or '' }}&end={{ end or '' }}">上一页</a>
+              <a class="tab" href="{{ base }}&page={{ pages if page>=pages else (page+1) }}&per_page={{ per_page }}&q={{ q or '' }}&label={{ label or '' }}&start={{ start or '' }}&end={{ end or '' }}">下一页</a>
+              <a class="tab" href="{{ base }}&page={{ pages }}&per_page={{ per_page }}&q={{ q or '' }}&label={{ label or '' }}&start={{ start or '' }}&end={{ end or '' }}">末页</a>
+            </div>
+          </div>
+          {% if history_trend_dates and history_trend_matrix %}
+          <div class="row" style="margin-top: 16px;">
+            <div class="card">
+              <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">情感趋势</div>
+              <canvas id="historyTrend" height="160"></canvas>
+            </div>
+            <div class="card">
+              <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">总量统计</div>
+              <canvas id="historyTotals" height="160"></canvas>
+            </div>
+          </div>
+          <script>
+            (function(){
+              const dates = {{ (history_trend_dates or [])|tojson }};
+              const labels = {{ (history_trend_labels or [])|tojson }};
+              const matrix = {{ (history_trend_matrix or [])|tojson }};
+              const palette = ['#2563eb','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#ec4899','#84cc16','#0ea5e9','#f97316'];
+              const ctxLine = document.getElementById('historyTrend');
+              if (ctxLine && dates.length && matrix.length) {
+                const datasets = labels.map((name, i) => ({
+                  label: name,
+                  data: matrix[i] || [],
+                  borderColor: palette[i % palette.length],
+                  backgroundColor: palette[i % palette.length],
+                  fill: false,
+                  tension: 0.3,
+                }));
+                new Chart(ctxLine, {
+                  type: 'line',
+                  data: { labels: dates, datasets },
+                  options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
+                });
+              }
+              const tlabels = {{ (history_total_labels or [])|tojson }};
+              const tvalues = {{ (history_total_values or [])|tojson }};
+              const ctxBar = document.getElementById('historyTotals');
+              if (ctxBar && tlabels.length && tvalues.length) {
+                new Chart(ctxBar, {
+                  type: 'bar',
+              data: { labels: tlabels, datasets: [{ label: '数量', data: tvalues, backgroundColor: palette.slice(0, tlabels.length) }] },
+                  options: { responsive: true, plugins: { legend: { display: false } } }
+                });
+              }
+            })();
+          </script>
+          {% endif %}
+        {% else %}
+          <div class="flash">暂无日志</div>
+        {% endif %}
+      </div>
+    {% elif active_tab == 'eval' %}
+      <div class="card">
+        <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">评测（混淆矩阵 + 分类报告）</div>
+        <form method="post" enctype="multipart/form-data">
+          <div class="form-group">
+            <input name="eval_file" type="file" accept=".csv,.txt,.xlsx,.json,.jsonl" />
+          </div>
+          <div class="actions">
+            <button class="btn" type="submit">上传并评测</button>
+            <a class="btn secondary" href="/download_report">下载上次报告</a>
+          </div>
+        </form>
+      </div>
+      {% if cm %}
+      <div class="row" style="margin-top: 16px;">
+        <div class="card">
+          <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">混淆矩阵</div>
+          <div id="cmHeatmap"></div>
+          <style>
+            .cm-table { border-collapse: collapse; width: 100%; font-size: 14px; }
+            .cm-table th, .cm-table td { border: 1px solid var(--border); padding: 6px 8px; text-align: center; }
+            .cm-table thead th { background: var(--card-bg); position: sticky; top: 0; }
+            .cm-legend { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+            /* 蓝(低) -> 红(高) 渐变示意条 */
+            .cm-legend .bar { height: 10px; flex: 1; background: linear-gradient(90deg, rgba(59,130,246,0.2) 0%, #60a5fa 20%, #f59e0b 60%, #ef4444 100%); border-radius: 4px; }
+          </style>
+          <script>
+            (function(){
+              const matrix = {{ cm|tojson }};
+              const labels = {{ cm_labels|tojson }};
+              if (!Array.isArray(matrix) || !matrix.length) return;
+              const vmax = Math.max(1, ...matrix.flat().map(Number));
+              // 颜色映射：低值(蓝且浅) -> 高值(红且深)
+              function cellBg(v){
+                const t = Math.max(0, Math.min(1, v / vmax));
+                // hue: 220(蓝) -> 0(红); sat固定; light: 90% -> 45%
+                const hue = 220 - 220 * t;
+                const sat = 85;
+                const light = 90 - 45 * t;
+                return `hsl(${hue.toFixed(0)}, ${sat}%, ${light.toFixed(0)}%)`;
+              }
+              let html = '<table class="cm-table">';
+              html += '<thead><tr><th></th>' + labels.map(l => `<th>预测:${l}</th>`).join('') + '</tr></thead>';
+              html += '<tbody>' + matrix.map((row, i) => (
+                `<tr><th>真实:${labels[i]}</th>` + row.map(v => `<td style="background:${cellBg(v)}">${v}</td>`).join('') + '</tr>'
+              )).join('') + '</tbody></table>';
+              html += '<div class="cm-legend"><span>低</span><span class="bar"></span><span>高</span></div>';
+              const el = document.getElementById('cmHeatmap');
+              if (el) el.innerHTML = html;
+            })();
+          </script>
+        </div>
+        <div class="card">
+          <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">分类报告</div>
+          <pre class="report">{{ eval_report_text }}</pre>
+          <div class="actions"><a class="btn secondary" href="/download_report">下载报告</a></div>
+        </div>
+      </div>
+      {% endif %}
+    {% endif %}
+
+    {% if label_name is defined %}
+      <div class="result card" style="margin-top: 16px;">
+        <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">预测结果</div>
+        <div>label_id: <strong>{{ label_id }}</strong></div>
+        <div>label: <strong>{{ label_name }}</strong></div>
+      </div>
+    {% endif %}
+
+    {% if batch_results is defined and (active_tab or 'single') != 'history' %}
+      <div class="result card" style="margin-top: 16px;">
+        <div style="font-weight:700; margin-bottom: 8px; color: var(--muted);">批量预测结果</div>
+        <div style="max-height: 360px; overflow-y: auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>#</th>
+              <th>文本</th>
+              <th>label_id</th>
+              <th>label</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in batch_results %}
+            <tr>
+              <td>{{ row.timestamp or '-' }}</td>
+              <td>{{ row.idx }}</td>
+              <td>{{ row.text }}</td>
+              <td>{{ row.label_id }}</td>
+              <td>{{ row.label_name }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        </div>
+      </div>
+    {% endif %}
+
+  </div>
+  <div id="toast" class="toast">处理完成</div>
+  <script>
+  (function(){
+    // Theme persistence
+    const root = document.documentElement;
+    const STORAGE_KEY = 'ui-theme';
+    function applyTheme(mode){
+      if(mode === 'dark'){ root.setAttribute('data-theme','dark'); }
+      else { root.removeAttribute('data-theme'); }
+      const icon = document.getElementById('themeIcon');
+      const text = document.getElementById('themeText');
+      if(icon){ icon.textContent = (mode === 'dark') ? '☀️' : '🌙'; }
+      if(text){ text.textContent = (mode === 'dark') ? '浅色' : '深色'; }
+    }
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if(saved){ applyTheme(saved); }
+    } catch(e){}
+    const btn = document.getElementById('themeToggle');
+    if(btn){
+      btn.addEventListener('click', function(){
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        const next = isDark ? 'light' : 'dark';
+        applyTheme(next);
+        try { localStorage.setItem(STORAGE_KEY, next); } catch(e){}
+      });
+    }
+    const hist = document.getElementById('historyView');
+    const img = document.getElementById('imageView');
+    const toggleBtn = document.getElementById('toggleViewBtn');
+    function showHistory(){ if(hist){ hist.style.display='block'; } if(img){ img.style.display='none'; } }
+    function showImage(){ if(hist){ hist.style.display='none'; } if(img){ img.style.display='block'; } }
+    if(toggleBtn){
+      toggleBtn.addEventListener('click', function(){
+        const showingHistory = hist && hist.style.display !== 'none';
+        if(showingHistory){ showImage(); } else { showHistory(); }
+      });
+      if(toggleBtn){ toggleBtn.textContent = '返回'; }
+    }
+  })();
+  (function(){
+    const form = document.getElementById('batchForm');
+    const progress = document.getElementById('uploadProgress');
+    const bar = progress ? progress.querySelector('div') : null;
+    const btn = document.getElementById('uploadBtn');
+    function showToast(msg){
+      const t = document.getElementById('toast'); if(!t) return;
+      t.textContent = msg || '处理完成'; t.style.display='block';
+      setTimeout(()=>{ t.style.display='none'; }, 2500);
+    }
+    if(form && bar){
+      form.addEventListener('submit', function(){
+        if(progress) progress.style.display='block';
+        if(btn){ btn.disabled=true; btn.textContent='上传中...'; }
+        let pct = 0;
+        const timer = setInterval(()=>{ pct = Math.min(95, pct+3); bar.style.width = pct + '%'; }, 200);
+        window.__uploadTimer = timer;
+      });
+    }
+    {% if batch_done %}
+      // Server-side completed
+      if(window.__uploadTimer){ clearInterval(window.__uploadTimer); }
+      if(bar){ bar.style.width = '100%'; }
+      if(btn){ btn.disabled=false; btn.textContent='上传并预测'; }
+      if(progress){ setTimeout(()=>{ progress.style.display='none'; }, 800); }
+      showToast('批量处理完成');
+    {% endif %}
+  })();
+  </script>
+</body>
+</html>
+
+
+

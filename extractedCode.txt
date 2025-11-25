@@ -1,0 +1,2219 @@
+from __future__ import annotations
+import argparse
+import os
+from typing import List, Tuple
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+from transformers import AutoTokenizer
+from matplotlib import font_manager
+from matplotlib.font_manager import FontProperties
+def resolve_tokenizer_path(prefer_dir: str, fallback_model: str) -> str:
+    prefer_dir = os.path.abspath(prefer_dir)
+    if os.path.isdir(prefer_dir) and os.path.isfile(os.path.join(prefer_dir, "config.json")):
+        return prefer_dir
+    return fallback_model
+def color_for_piece(idx: int) -> str:
+    palette = ["
+    return palette[idx % len(palette)]
+def find_chinese_font() -> str:
+    here = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
+    candidates = [
+        os.path.join(here, "src", "static", "fonts", "simhei.ttf"),
+        os.path.join(here, "src", "static", "fonts", "simsun.ttc"),
+        os.path.join(here, "src", "static", "fonts", "SimHei.ttf"),
+        os.path.join(here, "src", "static", "fonts", "msyh.ttc"),
+        r"C:\\Windows\\Fonts\\msyh.ttc",
+        r"C:\\Windows\\Fonts\\simhei.ttf",
+        r"C:\\Windows\\Fonts\\simsun.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    ]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    fonts_dir = os.path.join(here, "src", "static", "fonts")
+    if os.path.isdir(fonts_dir):
+        for name in os.listdir(fonts_dir):
+            if name.lower().endswith((".ttf", ".ttc", ".otf")):
+                return os.path.join(fonts_dir, name)
+    return ""
+def setup_chinese_font() -> FontProperties | None:
+    fp = find_chinese_font()
+    if not fp:
+        return None
+    try:
+        font_manager.fontManager.addfont(fp)
+        prop = FontProperties(fname=fp)
+        plt.rcParams['font.family'] = prop.get_name()
+        plt.rcParams['axes.unicode_minus'] = False
+        return prop
+    except Exception:
+        return None
+def layout_boxes(ax, labels: List[str], title: str, y: float, box_h: float = 0.9,
+                 gap: float = 0.1, start_x: float = 0.0, special_mask: List[bool] | None = None,
+                 colors: List[str] | None = None) -> Tuple[List[Tuple[float, float]], float]:
+    x = start_x
+    centers = []
+    for i, lab in enumerate(labels):
+        w = max(0.9, min(2.8, 0.6 + 0.12 * len(lab)))
+        face = colors[i] if colors and i < len(colors) else ("
+        edge = "
+        rect = Rectangle((x, y), w, box_h, facecolor=face, edgecolor=edge, linewidth=1.2)
+        ax.add_patch(rect)
+        ax.text(x + w/2, y + box_h/2, lab, color="
+        centers.append((x + w/2, y + box_h/2))
+        x += w + gap
+    ax.text(start_x, y + box_h + 0.15, title, color="
+    return centers, x - gap
+def draw_arrows(ax, src: List[Tuple[float, float]], dst: List[Tuple[float, float]]):
+    n = min(len(src), len(dst))
+    for i in range(n):
+        ax.annotate(
+            "",
+            xy=dst[i], xytext=src[i],
+            arrowprops=dict(arrowstyle="->", color="
+        )
+def visualize_subwords(tokenizer, text: str, max_length: int, out_dir: str) -> None:
+    os.makedirs(out_dir, exist_ok=True)
+    setup_chinese_font()
+    enc = tokenizer(
+        [text],
+        truncation=True,
+        max_length=max_length,
+        padding=False,
+        return_offsets_mapping=True,
+        return_tensors=None,
+    )
+    ids: List[int] = enc["input_ids"][0]
+    toks: List[str] = tokenizer.convert_ids_to_tokens(ids)
+    offsets: List[Tuple[int, int]] = enc["offset_mapping"][0]
+    special_ids = set(getattr(tokenizer, "all_special_ids", []) or [])
+    special_mask = [tid in special_ids for tid in ids]
+    pieces_text = []
+    for (s, e), lab in zip(offsets, toks):
+        if e > s:
+            pieces_text.append(text[s:e])
+        else:
+            pieces_text.append(lab)
+    colors = []
+    span_index = -1
+    prev = (-1, -1)
+    for (s, e) in offsets:
+        if e == s:  
+            colors.append("
+            prev = (s, e)
+            continue
+        if (s, e) != prev:
+            span_index += 1
+        colors.append(color_for_piece(span_index))
+        prev = (s, e)
+    fig, ax = plt.subplots(figsize=(min(16, max(8, 0.65 * len(toks))), 4))
+    ax.set_facecolor("
+    fig.patch.set_facecolor("
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 10)
+    ax.axis('off')
+    seg_labels, seg_mask, seg_colors = [], [], []
+    seen = []
+    for (s, e), col in zip(offsets, colors):
+        if e == s:  
+            continue
+        key = (s, e)
+        if not seen or seen[-1] != key:
+            seg_labels.append(text[s:e])
+            seg_mask.append(False)
+            seg_colors.append(col)
+            seen.append(key)
+    centers_top, width_top = layout_boxes(
+        ax, seg_labels or [text], title="原始文本片段（按偏移合并）",
+        y=7.0, special_mask=[False]*len(seg_labels or [text]), colors=seg_colors or None
+    )
+    centers_mid, width_mid = layout_boxes(
+        ax, toks, title="Tokenizer 子词（含特殊符号）", y=4.0, special_mask=special_mask, colors=colors
+    )
+    draw_arrows(ax, centers_top[:len(centers_mid)], centers_mid[:len(centers_top)])
+    id_labels = [str(tid) for tid in ids]
+    centers_bot, width_bot = layout_boxes(
+        ax, id_labels, title="Token IDs", y=1.0, special_mask=special_mask
+    )
+    total_w = max(width_top, width_mid, width_bot)
+    ax.set_xlim(0, total_w + 0.5)
+    out1_png = os.path.join(out_dir, "fig_subword_tokens.png")
+    out1_svg = os.path.join(out_dir, "fig_subword_tokens.svg")
+    plt.tight_layout()
+    plt.savefig(out1_png, dpi=220, facecolor=fig.get_facecolor())
+    plt.savefig(out1_svg, dpi=220, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    enc_pad = tokenizer(
+        [text], truncation=True, max_length=max_length, padding="max_length",
+        return_offsets_mapping=True
+    )
+    ids_pad = enc_pad["input_ids"][0]
+    toks_pad = tokenizer.convert_ids_to_tokens(ids_pad)
+    off_pad = enc_pad["offset_mapping"][0]
+    special_mask_pad = [tid in special_ids for tid in ids_pad]
+    colors_pad = []
+    for tid, (s, e) in zip(ids_pad, off_pad):
+        if tid == tokenizer.pad_token_id:
+            colors_pad.append("
+        elif e == s:
+            colors_pad.append("
+        else:
+            colors_pad.append("
+    fig2, ax2 = plt.subplots(figsize=(min(16, max(8, 0.52 * len(toks_pad))), 3.6))
+    ax2.set_facecolor("
+    fig2.patch.set_facecolor("
+    ax2.set_xlim(0, 100)
+    ax2.set_ylim(0, 6.5)
+    ax2.axis('off')
+    title = f"定长序列（max_length={max_length}）：截断与填充演示"
+    layout_boxes(ax2, toks_pad, title=title, y=3.0, special_mask=special_mask_pad, colors=colors_pad)
+    id_labels_pad = [str(tid) for tid in ids_pad]
+    layout_boxes(ax2, id_labels_pad, title="Token IDs（含 [PAD]）", y=0.6, special_mask=special_mask_pad)
+    total_w2 = 0.6 * len(toks_pad) + 0.5
+    ax2.set_xlim(0, max(total_w2, 10))
+    out2_png = os.path.join(out_dir, "fig_token_ids_padding.png")
+    out2_svg = os.path.join(out_dir, "fig_token_ids_padding.svg")
+    plt.tight_layout()
+    plt.savefig(out2_png, dpi=220, facecolor=fig2.get_facecolor())
+    plt.savefig(out2_svg, dpi=220, facecolor=fig2.get_facecolor())
+    plt.close(fig2)
+    print(f"Saved: {out1_png}\nSaved: {out1_svg}\nSaved: {out2_png}\nSaved: {out2_svg}")
+def main():
+    parser = argparse.ArgumentParser(description="Draw Chinese subword tokenization diagrams")
+    parser.add_argument("--text", type=str, default="今天的阳光真温暖，让人心情愉悦。")
+    parser.add_argument("--max_length", type=int, default=32)
+    parser.add_argument("--prefer_checkpoint", type=str, default=os.path.join("outputs", "wwm", "best"))
+    parser.add_argument("--fallback_model", type=str, default="hfl/chinese-bert-wwm-ext")
+    parser.add_argument("--out_dir", type=str, default=os.path.join("figures"))
+    args = parser.parse_args()
+    model_path = resolve_tokenizer_path(args.prefer_checkpoint, args.fallback_model)
+    tok = AutoTokenizer.from_pretrained(model_path, use_fast=True)
+    visualize_subwords(tok, args.text, args.max_length, args.out_dir)
+if __name__ == "__main__":
+    main()
+import os, glob
+from pptx import Presentation
+from pptx.util import Inches, Pt
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+OUT_DIR = os.path.join(ROOT, "outputs", "slides")
+os.makedirs(OUT_DIR, exist_ok=True)
+OUT_FILE = os.path.join(OUT_DIR, "sentiment_system.pptx")
+def add_title(prs, title, subtitle=None):
+    slide = prs.slides.add_slide(prs.slide_layouts[0])
+    slide.shapes.title.text = title
+    if subtitle:
+        slide.placeholders[1].text = subtitle
+def add_bullets(prs, title, bullets):
+    slide = prs.slides.add_slide(prs.slide_layouts[1])
+    slide.shapes.title.text = title
+    tf = slide.shapes.placeholders[1].text_frame
+    tf.clear()
+    for i, b in enumerate(bullets):
+        p = tf.add_paragraph() if i else tf.paragraphs[0]
+        p.text = b
+        p.level = 0
+def add_table(prs, title, headers, rows):
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = title
+    rows_n, cols_n = len(rows) + 1, len(headers)
+    left, top, width, height = Inches(0.7), Inches(1.8), Inches(9.0), Inches(0.8 + 0.3 * rows_n)
+    table = slide.shapes.add_table(rows_n, cols_n, left, top, width, height).table
+    for j, h in enumerate(headers):
+        table.cell(0, j).text = h
+    for i, row in enumerate(rows, start=1):
+        for j, v in enumerate(row):
+            table.cell(i, j).text = str(v)
+def add_image(prs, title, img_path, note=None, height=Inches(4.7)):
+    if not os.path.exists(img_path):
+        return
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = title
+    slide.shapes.add_picture(img_path, Inches(0.9), Inches(1.5), height=height)
+    if note:
+        tx = slide.shapes.add_textbox(Inches(0.9), Inches(6.3), Inches(9.0), Inches(1.0)).text_frame
+        p = tx.paragraphs[0]
+        p.text = note
+        p.font.size = Pt(12)
+def first_exist(paths):
+    for p in paths:
+        if os.path.exists(p):
+            return p
+    return None
+def pick_first_png(folder):
+    if not os.path.isdir(folder):
+        return None
+    files = sorted(glob.glob(os.path.join(folder, "*.png")))
+    return files[0] if files else None
+def main():
+    prs = Presentation()
+    add_title(prs, "中文情感分析系统（BERT-WWM）", "数据—训练—评测—推理—可视化—部署闭环")
+    add_bullets(prs, "研究背景与目标", [
+        "中文 UGC 规模化，情感极性抽取需求强",
+        "三分类（负面/正面/中性）端到端系统",
+        "BERT-WWM 微调，统一 id2label/label2id",
+        "命令行 + Web；日志与报告；部署与性能"
+    ])
+    add_table(prs, "三分类标签映射", ["类别ID", "名称", "说明"], [
+        [0, "负面", "不满/抱怨/负向体验"],
+        [1, "正面", "满意/认可/正向体验"],
+        [2, "中性", "客观描述/弱情感"]
+    ])
+    add_bullets(prs, "数据与预处理", [
+        "CSV（text,label）；data/{train,dev,test}.csv",
+        "AutoTokenizer；训练动态填充，推理批量填充",
+        "TXT 行号/索引清洗；CSV 强制校验 text"
+    ])
+    mlm = first_exist([os.path.join(ROOT, "src", "py.picture", "figs", "ch2", "bert_mlm_nsp.png")])
+    wwm = first_exist([os.path.join(ROOT, "src", "py.picture", "figs", "ch2", "wwm_vs_mlm.png")])
+    if mlm:
+        add_image(prs, "BERT 预训练任务（MLM/NSP）", mlm)
+    if wwm:
+        add_image(prs, "中文 WWM 与子词级 MLM 的掩码差异", wwm)
+    arch = first_exist([os.path.join(ROOT, "src", "py.picture", "figs", "ch3", "arch_layers.png")])
+    flow = first_exist([os.path.join(ROOT, "src", "py.picture", "figs", "ch3", "dataflow.png")])
+    token_flow = first_exist([os.path.join(ROOT, "src", "py.picture", "figs", "ch4", "data_tokenize_flow.png")])
+    if arch:
+        add_image(prs, "系统分层架构示意", arch)
+    if flow:
+        add_image(prs, "训练/推理/评测数据流", flow)
+    if token_flow:
+        add_image(prs, "数据载入—分词—动态填充流程", token_flow)
+    add_bullets(prs, "模型与训练配置", [
+        "模型：hfl/chinese-bert-wwm-ext（num_labels=3）",
+        "训练：lr=2e-5, wd=0.01, warmup=0.06, batch=16, epochs=3, max_len=256",
+        "评测：Acc/Prec/Rec/Weighted F1（以 F1 选优）"
+    ])
+    add_bullets(prs, "推理与 Web 功能", [
+        "CLI：--text/--input_file（TXT/CSV）",
+        "Web：单文本/批量/历史/评测；概率、热力、词云、混淆矩阵、报告下载",
+        "日志：outputs/web_logs/pred_logs.csv"
+    ])
+    wc_img = pick_first_png(os.path.join(ROOT, "src", "static", "wordclouds"))
+    if wc_img:
+        add_image(prs, "词云样例（批量）", wc_img)
+    add_bullets(prs, "部署与安全要点", [
+        "best 只读；web_logs/wordclouds 可写；路径白名单与上传校验",
+        "Nginx+Gunicorn 或容器化；SECRET_KEY 与日志脱敏/轮转"
+    ])
+    bench = first_exist([os.path.join(ROOT, "src", "py.picture", "figs", "ch6", "latency_throughput.png")])
+    if bench:
+        add_image(prs, "延迟—吞吐与参数关系图", bench)
+    add_bullets(prs, "实验要点与展望", [
+        "统一口径（Weighted F1 主指标）、混淆矩阵热力、典型误差归因",
+        "多模型对比、稳健训练（类权重/Focal/对抗）、蒸馏量化与加速"
+    ])
+    prs.save(OUT_FILE)
+    print("Saved:", OUT_FILE)
+if __name__ == "__main__":
+    main()
+import argparse
+import os
+import logging
+from typing import List, Optional
+import pandas as pd
+import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+try:
+    from .config import ProjectConfig  
+    from .utils import to_abs_path, init_logging
+except Exception:  
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+    from src.config import ProjectConfig  
+    from src.utils import to_abs_path, init_logging
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Inference for Chinese BERT sentiment classifier")
+    parser.add_argument("--checkpoint_dir", type=str, default=os.path.join(ProjectConfig.output_dir, "best"))
+    parser.add_argument("--text", type=str, default=None)
+    parser.add_argument("--input_file", type=str, default=None)
+    parser.add_argument("--output_file", type=str, default=None)
+    parser.add_argument("--max_length", type=int, default=ProjectConfig.max_length)
+    parser.add_argument("--print_each", action="store_true", help="Print each prediction to console")
+    return parser.parse_args()
+def predict_texts(model, tokenizer, texts: List[str], max_length: int) -> List[int]:
+    encoded = tokenizer(
+        texts,
+        truncation=True,
+        max_length=max_length,
+        padding=True,
+        return_tensors="pt",
+    )
+    with torch.no_grad():
+        outputs = model(**{k: v for k, v in encoded.items()})
+        logits = outputs.logits
+        preds = torch.argmax(logits, dim=-1).cpu().tolist()
+    return preds
+def main() -> None:
+    init_logging()
+    args = parse_args()
+    checkpoint_dir = to_abs_path(args.checkpoint_dir)
+    if not os.path.isdir(checkpoint_dir):
+        raise FileNotFoundError(
+            f"Checkpoint directory not found: {checkpoint_dir}. "
+            f"Please set --checkpoint_dir to the folder containing config.json."
+        )
+    tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir, use_fast=True)
+    model = AutoModelForSequenceClassification.from_pretrained(checkpoint_dir)
+    model.eval()
+    id2label = getattr(model.config, "id2label", None) or {}
+    if not args.text and not args.input_file:
+        prefer_txt = to_abs_path(os.path.join("data", "test.txt"))
+        fallback_csv = to_abs_path(os.path.join(ProjectConfig.dataset_dir, "test.csv"))
+        if os.path.exists(prefer_txt):
+            args.input_file = prefer_txt
+            if not args.output_file:
+                args.output_file = os.path.join(checkpoint_dir, "preds.txt")
+        elif os.path.exists(fallback_csv):
+            args.input_file = fallback_csv
+            if not args.output_file:
+                args.output_file = os.path.join(checkpoint_dir, "preds.csv")
+        else:
+            raise ValueError(
+                f"No --text/--input_file provided and default test file not found: {prefer_txt} or {fallback_csv}"
+            )
+    if args.text:
+        preds = predict_texts(model, tokenizer, [args.text], args.max_length)
+        label = preds[0]
+        name = id2label.get(int(label), str(int(label)))
+        logging.info({"text": args.text, "label_id": int(label), "label": name})
+        return
+    if args.input_file:
+        path = str(args.input_file)
+        ext = os.path.splitext(path)[-1].lower()
+        if ext == ".txt":
+            with open(path, "r", encoding="utf-8") as f:
+                raw_lines = [ln.strip() for ln in f.readlines()]
+            texts: List[str] = []
+            for ln in raw_lines:
+                if not ln:
+                    continue
+                candidate = ln
+                for sep in ("\t", ","):
+                    if sep in ln:
+                        left, right = ln.split(sep, 1)
+                        left = left.strip()
+                        if left.isdigit() or left.lower() in ("id", "index", "序号"):
+                            candidate = right.strip()
+                            break
+                texts.append(candidate)
+            preds = predict_texts(model, tokenizer, texts, args.max_length)
+            out_path = args.output_file or os.path.join(checkpoint_dir, "preds.txt")
+            with open(out_path, "w", encoding="utf-8") as fw:
+                fw.write("index\ttext\tpred_id\tpred_label\n")
+                for i, (t, p) in enumerate(zip(texts, preds)):
+                    name = id2label.get(int(p), str(int(p)))
+                    fw.write(f"{i}\t{t}\t{int(p)}\t{name}\n")
+                    if args.print_each:
+                        logging.info({"index": i, "text": t, "label_id": int(p), "label": name})
+            logging.info(f"Saved predictions to {out_path}")
+            return
+        else:
+            df = pd.read_csv(path)
+            if "text" not in df.columns:
+                raise ValueError("Input CSV must contain a 'text' column")
+            texts = df["text"].astype(str).tolist()
+            preds = predict_texts(model, tokenizer, texts, args.max_length)
+            df_out = df.copy()
+            df_out["pred"] = preds
+            if id2label:
+                df_out["pred_label"] = [id2label.get(int(x), str(int(x))) for x in preds]
+            out_path = args.output_file or os.path.join(checkpoint_dir, "preds.csv")
+            df_out.to_csv(out_path, index=False)
+            logging.info(f"Saved predictions to {out_path}")
+            return
+    raise ValueError("Either --text or --input_file must be provided")
+if __name__ == "__main__":
+    main()
+from typing import Dict, Tuple
+import numpy as np
+from sklearn.metrics import accuracy_score, precision_recall_fscore_support
+def compute_classification_metrics(preds: np.ndarray, labels: np.ndarray) -> Dict[str, float]:
+    pred_labels = np.argmax(preds, axis=1) if preds.ndim == 2 else preds
+    acc = accuracy_score(labels, pred_labels)
+    precision, recall, f1, _ = precision_recall_fscore_support(
+        labels, pred_labels, average="weighted", zero_division=0
+    )
+    return {
+        "accuracy": float(acc),
+        "precision": float(precision),
+        "recall": float(recall),
+        "f1": float(f1),
+    }
+from dataclasses import dataclass
+from typing import Dict, List, Optional
+import pandas as pd
+from datasets import Dataset, DatasetDict
+from transformers import PreTrainedTokenizerBase
+try:
+    import jieba  
+except Exception:  
+    jieba = None  
+@dataclass
+class DataColumns:
+    text: str = "text"
+    label: str = "label"
+def load_csv_splits(dataset_dir: str, columns: DataColumns = DataColumns()) -> DatasetDict:
+    def read_csv(path: str) -> Dataset:
+        df = pd.read_csv(path)
+        if columns.text not in df.columns:
+            raise ValueError(f"Missing text column: {columns.text}")
+        if columns.label in df.columns:
+            df[columns.label] = df[columns.label].astype("int64")
+        return Dataset.from_pandas(df, preserve_index=False)
+    train = read_csv(f"{dataset_dir}/train.csv")
+    validation = read_csv(f"{dataset_dir}/dev.csv")
+    test = read_csv(f"{dataset_dir}/test.csv")
+    return DatasetDict(train=train, validation=validation, test=test)
+def build_tokenize_fn(tokenizer: PreTrainedTokenizerBase, max_length: int, text_column: str) -> callable:
+    def tokenize_fn(batch: Dict[str, List[str]]) -> Dict[str, List[List[int]]]:
+        return tokenizer(
+            batch[text_column],
+            max_length=max_length,
+            truncation=True,
+            padding=False,
+        )
+    return tokenize_fn
+def build_tokenize_fn_wordseg(
+    tokenizer: PreTrainedTokenizerBase,
+    max_length: int,
+    text_column: str,
+    segmenter: str = "jieba",
+) -> callable:
+    if segmenter.lower() != "jieba":
+        raise ValueError(f"Unsupported segmenter: {segmenter}. Only 'jieba' is supported currently.")
+    if jieba is None:
+        raise ImportError("jieba is required for word-level tokenization. Please `pip install jieba`.")
+    def tokenize_fn(batch: Dict[str, List[str]]) -> Dict[str, List[List[int]]]:
+        texts: List[str] = batch[text_column]
+        words_list: List[List[str]] = [list(jieba.cut(t, cut_all=False)) for t in texts]
+        return tokenizer(
+            words_list,
+            is_split_into_words=True,
+            max_length=max_length,
+            truncation=True,
+            padding=False,
+        )
+    return tokenize_fn
+from dataclasses import dataclass, field
+from typing import Optional, Dict
+@dataclass
+class ProjectConfig:
+    model_name: str = "outputs/wwm/best"
+    num_labels: int = 3
+    max_length: int = 256
+    lr: float = 0.05
+    weight_decay: float = 0.01
+    warmup_ratio: float = 0.06
+    num_epochs: int = 3
+    batch_size: int = 16
+    gradient_accumulation: int = 1
+    seed: int = 42
+    output_dir: str = "outputs/wwm"
+    dataset_dir: str = "data/sample"
+    text_column: str = "text"
+    label_column: str = "label"
+    fp16: bool = False
+    bf16: bool = False
+    logging_steps: int = 50
+    eval_strategy: str = "epoch"
+    save_strategy: str = "epoch"
+    save_total_limit: int = 2
+    metric_for_best_model: str = "f1"
+    greater_is_better: bool = True
+    load_best_model_at_end: bool = True
+    push_to_hub: bool = False
+    hub_model_id: Optional[str] = None
+    id2label: Dict[int, str] = field(default_factory=lambda: {0: "负面", 1: "正面", 2: "中性"})
+    label2id: Dict[str, int] = field(default_factory=lambda: {"负面": 0, "正面": 1, "中性": 2})
+    tokenize_by_word: bool = True
+    segmenter: str = "jieba"
+    tune: bool = False
+    tune_trials: int = 6
+    tune_max_epochs: int = 2
+    tune_include_lr: bool = False
+import torch
+import sys
+def check_pytorch_version():
+    version = torch.__version__
+    print(f"PyTorch 版本: {version}")
+def check_cuda():
+    if torch.cuda.is_available():
+        cuda_version = torch.version.cuda
+        num_gpus = torch.cuda.device_count()
+        current_device = torch.cuda.current_device()
+        device_name = torch.cuda.get_device_name(current_device)
+        print("CUDA 可用")
+        print(f"CUDA 版本: {cuda_version}")
+        print(f"可用 GPU 数量: {num_gpus}")
+        print(f"当前设备: {current_device} - {device_name}")
+    else:
+        print("CUDA 不可用（未检测到 NVIDIA GPU 或未安装 CUDA）")
+def test_tensor_operations():
+    print("\n执行简单的张量操作:")
+    x = torch.randn(3, 3)
+    print(f"张量 x:\n{x}")
+    y = torch.ones(3, 3)
+    print(f"张量 y (ones):\n{y}")
+    z = x + y
+    print(f"z = x + y:\n{z}")
+    w = torch.mm(x, y)
+    print(f"w = x * y (矩阵乘法):\n{w}")
+    if torch.cuda.is_available():
+        x_gpu = x.to('cuda')
+        y_gpu = y.to('cuda')
+        z_gpu = x_gpu + y_gpu
+        print(f"z_gpu (在 GPU 上):\n{z_gpu}")
+    else:
+        print("GPU 不可用，无法将张量移动到 GPU。")
+def main():
+    print("验证 PyTorch 安装...\n")
+    check_pytorch_version()
+    check_cuda()
+    test_tensor_operations()
+    print("\nPyTorch 安装验证完成。")
+if __name__ == "__main__":
+    main()
+import os
+import json
+import io
+from typing import List
+import time
+from datetime import datetime
+from flask import Flask, render_template, request, redirect, url_for, flash, send_from_directory
+from transformers import AutoTokenizer, AutoModelForSequenceClassification, AutoConfig
+import torch
+import torch.nn.functional as F
+try:
+    from .config import ProjectConfig
+    from .utils import to_abs_path, get_logs_dir
+    from .infer import predict_texts
+except Exception:  
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+    from src.config import ProjectConfig
+    from src.utils import to_abs_path, get_logs_dir
+    from src.infer import predict_texts
+def create_app() -> Flask:
+    app = Flask(__name__)
+    app.secret_key = "secret-key-change-me"
+    try:
+        from flask_compress import Compress  
+        Compress(app)
+    except Exception:
+        pass
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 3600
+    _proj_cfg = ProjectConfig()
+    checkpoint_dir = to_abs_path(os.path.join(_proj_cfg.output_dir, "best"))
+    if not os.path.isdir(checkpoint_dir):
+        os.makedirs(checkpoint_dir, exist_ok=True)
+    tokenizer = AutoTokenizer.from_pretrained(checkpoint_dir, use_fast=True)
+    cfg = AutoConfig.from_pretrained(checkpoint_dir)
+    try:
+        labels_json_path = os.path.join(checkpoint_dir, "labels.json")
+        if os.path.isfile(labels_json_path):
+            with open(labels_json_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                saved_id2 = saved.get("id2label")
+                saved_l2i = saved.get("label2id")
+                if saved_id2 and saved_l2i:
+                    cfg.id2label = {int(k): str(v) for k, v in saved_id2.items()}
+                    cfg.label2id = {str(k): int(v) for k, v in saved_l2i.items()}
+    except Exception:
+        pass
+    if getattr(cfg, "num_labels", None) != _proj_cfg.num_labels:
+        cfg.num_labels = _proj_cfg.num_labels
+    if not getattr(cfg, "id2label", None):
+        cfg.id2label = _proj_cfg.id2label
+    if not getattr(cfg, "label2id", None):
+        cfg.label2id = _proj_cfg.label2id
+    model = AutoModelForSequenceClassification.from_pretrained(
+        checkpoint_dir,
+        config=cfg,
+        ignore_mismatched_sizes=True,
+    )
+    model.eval()
+    _id2 = getattr(model.config, "id2label", None) or {}
+    def _looks_like_default_ids(m: dict) -> bool:
+        try:
+            vals = [str(m.get(i, "")) for i in range(int(getattr(cfg, "num_labels", 0) or 0))]
+            return all(v.upper().startswith("LABEL_") for v in vals if v)
+        except Exception:
+            return False
+    if (not _id2) or _looks_like_default_ids(_id2):
+        _id2 = getattr(cfg, "id2label", None) or getattr(_proj_cfg, "id2label", {})
+        _l2i = getattr(cfg, "label2id", None) or getattr(_proj_cfg, "label2id", {})
+        try:
+            model.config.id2label = dict((int(k), str(v)) for k, v in _id2.items())
+            model.config.label2id = dict((str(k), int(v)) for k, v in _l2i.items())
+        except Exception:
+            pass
+    id2label = getattr(model.config, "id2label", None) or {}
+    try:
+        _nlabels = int(getattr(model.config, "num_labels", None) or getattr(cfg, "num_labels", None) or len(id2label) or _proj_cfg.num_labels)
+    except Exception:
+        _nlabels = ProjectConfig.num_labels
+    display_id2label = {}
+    for i in range(_nlabels):
+        name = (getattr(_proj_cfg, "id2label", {}).get(i)
+                or id2label.get(i)
+                or f"LABEL_{i}")
+        display_id2label[i] = str(name)
+    def predict_proba_texts(model, tokenizer, texts: List[str], max_length: int) -> List[List[float]]:
+        encoded = tokenizer(
+            texts,
+            truncation=True,
+            max_length=max_length,
+            padding=True,
+            return_tensors="pt",
+        )
+        with torch.no_grad():
+            outputs = model(**{k: v for k, v in encoded.items()})
+            logits = outputs.logits
+            probs = F.softmax(logits, dim=-1).cpu().tolist()
+        return probs
+    def explain_by_attention(model, tokenizer, text: str, max_length: int):
+        enc = tokenizer(
+            [text],
+            truncation=True,
+            max_length=max_length,
+            padding=False,
+            return_offsets_mapping=True,
+            return_tensors="pt",
+        )
+        offsets = enc.pop("offset_mapping")[0].tolist()  
+        with torch.no_grad():
+            out = model(**{k: v for k, v in enc.items()}, output_attentions=True)
+        atts = out.attentions  
+        if not atts:
+            return []
+        last = atts[-1][0]  
+        avg = last.mean(dim=0)  
+        cls_to_all = avg[0]  
+        char_scores = [0.0] * len(text)
+        for idx, (s, e) in enumerate(offsets):
+            if idx == 0:  
+                continue
+            if e > s and s < len(text):
+                weight = float(cls_to_all[idx].item())
+                for p in range(s, min(e, len(text))):
+                    char_scores[p] += weight
+        maxv = max(char_scores) if char_scores else 0.0
+        if maxv > 0:
+            char_scores = [round(c / maxv, 6) for c in char_scores]
+        return [{"ch": ch, "w": (char_scores[i] if i < len(char_scores) else 0.0)} for i, ch in enumerate(text)]
+    def _ensure_web_log_schema() -> None:
+        import csv
+        logs_dir = get_logs_dir()
+        log_path = os.path.join(logs_dir, "pred_logs.csv")
+        if not os.path.isfile(log_path):
+            return
+        with open(log_path, "r", encoding="utf-8", newline="") as f:
+            reader = csv.reader(f)
+            header = next(reader, None)
+        if not header:
+            return
+        desired = ["timestamp", "idx", "text", "label_id", "label_name", "elapsed_ms", "confidence"]
+        if all(col in header for col in desired):
+            return
+        bak_path = os.path.join(logs_dir, "pred_logs.bak.csv")
+        try:
+            if os.path.isfile(bak_path):
+                os.remove(bak_path)
+        except Exception:
+            pass
+        os.replace(log_path, bak_path)
+        mtime = datetime.fromtimestamp(os.path.getmtime(bak_path)).strftime("%Y-%m-%d %H:%M:%S")
+        with open(bak_path, "r", encoding="utf-8", newline="") as src, \
+             open(log_path, "w", encoding="utf-8", newline="") as dst:
+            old_reader = csv.DictReader(src)
+            writer = csv.DictWriter(dst, fieldnames=desired)
+            writer.writeheader()
+            for row in old_reader:
+                writer.writerow({
+                    "timestamp": row.get("timestamp", mtime),
+                    "idx": row.get("idx", ""),
+                    "text": row.get("text", ""),
+                    "label_id": row.get("label_id", ""),
+                    "label_name": row.get("label_name", ""),
+                    "elapsed_ms": row.get("elapsed_ms", ""),
+                    "confidence": row.get("confidence", ""),
+                })
+    def _append_log(entries: List[dict]) -> None:
+        import csv
+        logs_dir = get_logs_dir()
+        log_path = os.path.join(logs_dir, "pred_logs.csv")
+        file_exists = os.path.isfile(log_path)
+        with open(log_path, "a", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["timestamp", "idx", "text", "label_id", "label_name", "elapsed_ms", "confidence"])
+            if not file_exists:
+                writer.writeheader()
+            for e in entries:
+                row = {
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    **e,
+                }
+                writer.writerow(row)
+    def _read_recent_history(limit: int = 10) -> List[dict]:
+        import csv
+        log_path = os.path.join(get_logs_dir(), "pred_logs.csv")
+        rows: List[dict] = []
+        if os.path.isfile(log_path):
+            with open(log_path, "r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for r in reader:
+                    r = dict(r)
+                    r.setdefault("timestamp", "")
+                    for key in ("timestamp", "idx", "text", "label_id", "label_name"):
+                        if r.get(key) is None:
+                            r[key] = ""
+                        else:
+                            r[key] = str(r[key])
+                    rows.append(r)
+        return rows[-limit:]
+    def _compute_home_stats() -> dict:
+        import csv
+        log_path = os.path.join(get_logs_dir(), "pred_logs.csv")
+        total = 0
+        resp_values = []
+        conf_values = []
+        if os.path.isfile(log_path):
+            with open(log_path, "r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for r in reader:
+                    total += 1
+                    try:
+                        if r.get("elapsed_ms"):
+                            resp_values.append(float(r.get("elapsed_ms")))
+                    except Exception:
+                        pass
+                    try:
+                        if r.get("confidence"):
+                            v = float(r.get("confidence"))
+                            if 0.0 <= v <= 1.0:
+                                conf_values.append(v)
+                    except Exception:
+                        pass
+        avg_resp = (sum(resp_values) / len(resp_values)) if resp_values else None
+        avg_conf = (sum(conf_values) / len(conf_values)) if conf_values else None
+        return {"total": total, "avg_resp": avg_resp, "avg_conf": avg_conf}
+    _home_stats_cache = {"ts": 0.0, "value": None}
+    def _get_home_stats() -> dict:
+        now = time.time()
+        if (now - _home_stats_cache["ts"]) > 5 or _home_stats_cache["value"] is None:
+            _home_stats_cache["value"] = _compute_home_stats()
+            _home_stats_cache["ts"] = now
+        return _home_stats_cache["value"]
+    def _select_sentiment_image(label_id: int, label_name: str) -> str:
+        name = (label_name or "").lower()
+        if ("正" in label_name) or ("positive" in name) or ("pos" in name) or (label_id == 1):
+            return "images/积极.jpg"
+        if ("负" in label_name) or ("negative" in name) or ("neg" in name) or (label_id == 0):
+            return "images/消极.jpg"
+        if ("中性" in label_name) or ("neutral" in name) or (label_id == 2):
+            return "images/一般.jpg"
+        return "images/一般.jpg"
+    def _find_chinese_font() -> str:
+        here = os.path.dirname(__file__)
+        candidates = [
+            os.path.join(here, "static", "fonts", "SimHei.ttf"),
+            os.path.join(here, "static", "fonts", "msyh.ttc"),
+            os.path.join(here, "static", "fonts", "SourceHanSansCN-Regular.otf"),
+            r"C:\\Windows\\Fonts\\msyh.ttc",
+            r"C:\\Windows\\Fonts\\simhei.ttf",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        ]
+        for p in candidates:
+            if os.path.exists(p):
+                return p
+        fonts_dir = os.path.join(here, "static", "fonts")
+        if os.path.isdir(fonts_dir):
+            for name in os.listdir(fonts_dir):
+                if name.lower().endswith((".ttf", ".ttc", ".otf")):
+                    return os.path.join(fonts_dir, name)
+        return ""
+    def _strip_numeric_label_prefix(s: str) -> str:
+        try:
+            import re
+            if not s:
+                return s
+            m = re.match(r"^\s*([0-2])\W+(.+)$", s)
+            if m and m.group(2):
+                return m.group(2).strip()
+            m = re.match(r"^\s*([0-2])\s{1,3}(.+)$", s)
+            if m and m.group(2):
+                return m.group(2).strip()
+            m = re.match(r"^\s*([0-2])\s*(?:[,，:：；;|/\\-]|[!！.?。])+\s*(.+)$", s)
+            if m and m.group(2):
+                return m.group(2).strip()
+        except Exception:
+            pass
+        return s
+    def _read_csv_from_bytes(content: bytes):
+        import pandas as pd
+        encodings = []
+        try:
+            import chardet  
+            det = chardet.detect(content)
+            enc = (det or {}).get("encoding")
+            if enc:
+                encodings.append(enc)
+        except Exception:
+            pass
+        encodings += ["utf-8", "utf-8-sig", "gb18030", "gbk", "cp936"]
+        seen = set()
+        for enc in encodings:
+            key = (enc or "").lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                return pd.read_csv(io.BytesIO(content), engine="python", encoding=enc)
+            except Exception:
+                continue
+        try:
+            text = content.decode("gb18030", errors="ignore")
+            from io import StringIO
+            return pd.read_csv(StringIO(text), engine="python")
+        except Exception as e:
+            raise e
+    def _get_logo_path() -> str:
+        static_images = os.path.join(os.path.dirname(__file__), "static", "images")
+        candidates = ["logo.png", "logo.jpg", "logo.jpeg", "logo.svg", "logo.webp"]
+        try:
+            for name in candidates:
+                p = os.path.join(static_images, name)
+                if os.path.isfile(p):
+                    return f"images/{name}"
+            if os.path.isdir(static_images):
+                for name in os.listdir(static_images):
+                    low = name.lower()
+                    if low.startswith("logo."):
+                        return f"images/{name}"
+        except Exception:
+            pass
+        return ""
+    def _ensure_wordcloud_dir_and_migrate() -> str:
+        base_dir = os.path.dirname(__file__)
+        images_dir = os.path.join(base_dir, "static", "images")
+        wc_dir = os.path.join(base_dir, "static", "wordclouds")
+        try:
+            os.makedirs(wc_dir, exist_ok=True)
+        except Exception:
+            pass
+        try:
+            if os.path.isdir(images_dir):
+                for name in os.listdir(images_dir):
+                    low = name.lower()
+                    if low.startswith("wordcloud_") and low.endswith(".png"):
+                        src = os.path.join(images_dir, name)
+                        dst = os.path.join(wc_dir, name)
+                        if os.path.isfile(src) and not os.path.isfile(dst):
+                            try:
+                                os.replace(src, dst)
+                            except Exception:
+                                pass
+        except Exception:
+            pass
+        return wc_dir
+    def _load_eval_df(upload_file):
+        import pandas as pd
+        content = upload_file.read()
+        ext = os.path.splitext(upload_file.filename.lower())[1]
+        def _read_csv_guess():
+            return pd.read_csv(io.BytesIO(content), engine="python", sep=None)
+        if ext in (".csv", ".txt"):
+            return _read_csv_guess()
+        if ext == ".xlsx":
+            return pd.read_excel(io.BytesIO(content), engine="openpyxl")
+        if ext in (".json", ".jsonl"):
+            try:
+                return pd.read_json(io.BytesIO(content), lines=True)
+            except Exception:
+                return pd.read_json(io.BytesIO(content))
+        try:
+            return _read_csv_guess()
+        except Exception:
+            try:
+                return pd.read_json(io.BytesIO(content), lines=True)
+            except Exception as e:
+                raise e
+    _ensure_web_log_schema()
+    @app.route("/", methods=["GET", "POST"])
+    def index():
+        active_tab = request.args.get("tab", "single")
+        history = None
+        recent_history = _read_recent_history(10)
+        if request.method == "POST":
+            text = request.form.get("text", "").strip()
+            file = request.files.get("file")
+            if active_tab == "eval":
+                from sklearn.metrics import confusion_matrix, classification_report
+                import pandas as pd
+                eval_file = request.files.get("eval_file")
+                if not eval_file or not eval_file.filename:
+                    flash("请上传包含 text 与 label 列的文件（支持 CSV/TXT/XLSX/JSON/JSONL）")
+                    return redirect(url_for("index", tab="eval"))
+                try:
+                    df = _load_eval_df(eval_file)
+                except Exception as e:
+                    flash(f"文件解析失败: {e}")
+                    return redirect(url_for("index", tab="eval"))
+                if "text" not in df.columns:
+                    flash("文件需包含 text 列")
+                    return redirect(url_for("index", tab="eval"))
+                if "label" in df.columns:
+                    label_col = "label"
+                elif "label_name" in df.columns:
+                    label_col = "label_name"
+                else:
+                    flash("文件需包含 label 或 label_name 列")
+                    return redirect(url_for("index", tab="eval"))
+                texts = df["text"].astype(str).tolist()
+                texts = [_strip_numeric_label_prefix(t) for t in texts]
+                texts = [_strip_numeric_label_prefix(t) for t in texts]
+                id2 = display_id2label or (getattr(model.config, "id2label", None) or {})
+                label2 = getattr(model.config, "label2id", None) or {v: int(k) for k, v in id2.items()}
+                num_labels = (len(id2) if isinstance(id2, dict) and id2 else None)
+                norm_map = {}
+                def _add_alias(name, idx):
+                    try:
+                        key = str(name).strip().lower()
+                        if key:
+                            norm_map[key] = int(idx)
+                    except Exception:
+                        pass
+                for k, v in (label2.items() if isinstance(label2, dict) else []):
+                    _add_alias(k, v)
+                for i, name in (id2.items() if isinstance(id2, dict) else []):
+                    _add_alias(name, i)
+                for i, name in (display_id2label.items() if isinstance(display_id2label, dict) else []):
+                    _add_alias(name, i)
+                raw_vals = df[label_col].tolist()
+                raw_strs = ["" if pd.isna(v) else str(v).strip() for v in raw_vals]
+                digit_vals = [int(s) for s in raw_strs if s.isdigit()]
+                is_one_based = False
+                if num_labels and digit_vals:
+                    s = set(digit_vals)
+                    if (0 not in s) and (min(s, default=1) == 1) and (max(s, default=1) == num_labels):
+                        is_one_based = True
+                y_true = []
+                unknown_labels = []
+                for vs in raw_strs:
+                    if not vs:
+                        y_true.append(0)
+                        continue
+                    if vs.isdigit():
+                        vi = int(vs)
+                        if is_one_based:
+                            vi = vi - 1
+                        if (num_labels is not None) and (vi < 0 or vi >= num_labels):
+                            unknown_labels.append(vs)
+                            continue
+                        y_true.append(vi)
+                    else:
+                        key = vs.lower()
+                        if key in norm_map:
+                            y_true.append(norm_map[key])
+                        else:
+                            unknown_labels.append(vs)
+                if unknown_labels:
+                    sample = ", ".join(list(dict.fromkeys(unknown_labels))[:5])
+                    expect_keys = ", ".join(list(norm_map.keys())[:10])
+                    flash(f"发现未知标签，共 {len(unknown_labels)} 个。例如: {sample}。请确保与 label2id 的键一致（可用键: {expect_keys} ...）")
+                    return redirect(url_for("index", tab="eval"))
+                y_pred = predict_texts(model, tokenizer, texts, ProjectConfig.max_length)
+                label_ids = (list(range(num_labels)) if num_labels else sorted(set(y_true) | set(map(int, y_pred))))
+                cm = confusion_matrix(y_true, y_pred, labels=label_ids)
+                cm_labels = [display_id2label.get(int(i), str(int(i))) for i in label_ids]
+                cm_max = int(cm.sum(axis=1).max()) if cm.size else 0
+                eval_report_text = classification_report(
+                    y_true,
+                    y_pred,
+                    labels=label_ids,
+                    target_names=cm_labels,
+                    digits=4,
+                    zero_division=0,
+                )
+                with open(os.path.join(get_logs_dir(), "eval_report.txt"), "w", encoding="utf-8") as f:
+                    f.write(eval_report_text)
+                stats = _get_home_stats()
+                return render_template(
+                    "index.html",
+                    active_tab="eval",
+                    recent_history=_read_recent_history(10),
+                    home_stats=stats,
+                    logo_path=_get_logo_path(),
+                    cm=(cm.tolist() if cm is not None else None),
+                    cm_labels=cm_labels,
+                    cm_max=cm_max,
+                    eval_report_text=eval_report_text,
+                )
+            if text:
+                raw_text = text
+                clean_text = _strip_numeric_label_prefix(raw_text)
+                t0 = datetime.now()
+                probs = predict_proba_texts(model, tokenizer, [clean_text], ProjectConfig.max_length)[0]
+                top_idx = max(range(len(probs)), key=lambda i: probs[i]) if probs else 0
+                label_id = int(top_idx)
+                label_name = display_id2label.get(label_id, str(label_id))
+                elapsed_ms = int((datetime.now() - t0).total_seconds() * 1000)
+                confidence = float(probs[top_idx]) if probs else None
+                _append_log([{ "idx": 0, "text": clean_text, "label_id": label_id, "label_name": label_name, "elapsed_ms": elapsed_ms, "confidence": confidence }])
+                recent_history = _read_recent_history(10)
+                prob_labels = [display_id2label.get(i, str(i)) for i in range(len(probs))]
+                prob_values = probs
+                try:
+                    inline_heat = explain_by_attention(model, tokenizer, clean_text, ProjectConfig.max_length)
+                except Exception:
+                    inline_heat = []
+                stats = _get_home_stats()
+                return render_template(
+                    "index.html",
+                    active_tab="single",
+                    text=raw_text,
+                    label_id=label_id,
+                    label_name=label_name,
+                    prob_labels=prob_labels,
+                    prob_values=prob_values,
+                    sentiment_img=_select_sentiment_image(label_id, label_name),
+                    recent_history=recent_history,
+                    inline_heat=inline_heat,
+                    home_stats=stats,
+                    logo_path=_get_logo_path(),
+                )
+            if file and file.filename:
+                content_bytes = file.read()
+                ext = os.path.splitext((file.filename or "").lower())[1]
+                texts: List[str] = []
+                if ext == ".csv":
+                    try:
+                        df = _read_csv_from_bytes(content_bytes)
+                        pref = ["text", "内容", "评论", "sentence", "review", "comment"]
+                        col = None
+                        low_cols = {str(c).lower(): c for c in df.columns}
+                        for name in pref:
+                            if name in low_cols:
+                                col = low_cols[name]
+                                break
+                        if col is None and len(df.columns) > 0:
+                            col = df.columns[0]
+                        if col is None:
+                            raise ValueError("CSV 未发现可用文本列")
+                        for v in df[col].astype(str).tolist():
+                            v = (v or "").strip()
+                            if not v:
+                                continue
+                            texts.append(_strip_numeric_label_prefix(v))
+                    except Exception as e:
+                        flash(f"CSV 解析失败: {e}")
+                        return redirect(url_for("index", tab="batch"))
+                else:
+                    lines = content_bytes.decode("utf-8", errors="ignore").splitlines()
+                    for ln in lines:
+                        ln = ln.strip()
+                        if not ln:
+                            continue
+                        candidate = _strip_numeric_label_prefix(ln)
+                        texts.append(candidate)
+                if not texts:
+                    flash("文件为空或未包含有效文本")
+                    return redirect(url_for("index", tab="batch"))
+                t0 = datetime.now()
+                probs_list = predict_proba_texts(model, tokenizer, texts, ProjectConfig.max_length)
+                elapsed_ms = int((datetime.now() - t0).total_seconds() * 1000)
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                results = []
+                per_item_elapsed_ms = int(round(elapsed_ms / max(1, len(texts))))
+                for i, (t, prob_vec) in enumerate(zip(texts, probs_list)):
+                    if not prob_vec:
+                        top_idx = 0
+                        conf = None
+                    else:
+                        top_idx = max(range(len(prob_vec)), key=lambda j: prob_vec[j])
+                        conf = float(prob_vec[top_idx])
+                    label_id = int(top_idx)
+                    label_name = display_id2label.get(label_id, str(label_id))
+                    results.append({
+                        "timestamp": now_str,
+                        "idx": i,
+                        "text": t,
+                        "label_id": label_id,
+                        "label_name": label_name,
+                        "elapsed_ms": per_item_elapsed_ms,
+                        "confidence": (conf if conf is not None else ""),
+                    })
+                _append_log(results)
+                recent_history = _read_recent_history(10)
+                batch_wc_path = None
+                try:
+                    from wordcloud import WordCloud
+                    import jieba
+                    joined = "\n".join(texts)
+                    words = " ".join(jieba.cut(joined, cut_all=False))
+                    font_path = _find_chinese_font() or None
+                    wc = WordCloud(
+                        width=900,
+                        height=360,
+                        background_color="white",
+                        mode="RGB",
+                        font_path=font_path,
+                        collocations=False,
+                    )
+                    img = wc.generate(words).to_image()
+                    static_wc = _ensure_wordcloud_dir_and_migrate()
+                    fname = f"wordcloud_{int(datetime.now().timestamp())}.png"
+                    img.save(os.path.join(static_wc, fname))
+                    batch_wc_path = f"wordclouds/{fname}"
+                except Exception:
+                    batch_wc_path = None
+                stats = _get_home_stats()
+                label_counts = {}
+                texts_by_label = {}
+                for r in results:
+                    name = r.get("label_name") or str(r.get("label_id"))
+                    label_counts[name] = label_counts.get(name, 0) + 1
+                    texts_by_label.setdefault(name, []).append(r.get("text", ""))
+                total_n = len(results) or 1
+                batch_label_ratios = [
+                    {"label": k, "count": v, "ratio": float(v) / float(total_n)} for k, v in sorted(label_counts.items())
+                ]
+                batch_label_clouds = {}
+                try:
+                    from wordcloud import WordCloud
+                    import jieba
+                    import re
+                    font_path = _find_chinese_font() or None
+                    static_wc = _ensure_wordcloud_dir_and_migrate()
+                    ts_id = int(datetime.now().timestamp())
+                    for label_name_key, texts_list in texts_by_label.items():
+                        joined = "\n".join(texts_list)
+                        words = " ".join(jieba.cut(joined, cut_all=False))
+                        if not words.strip():
+                            continue
+                        wc = WordCloud(
+                            width=600,
+                            height=300,
+                            background_color="white",
+                            mode="RGB",
+                            font_path=font_path,
+                            collocations=False,
+                        )
+                        img = wc.generate(words).to_image()
+                        safe = re.sub(r"[^A-Za-z0-9_\-]+", "_", str(label_name_key))
+                        fname = f"wordcloud_{safe}_{ts_id}.png"
+                        img.save(os.path.join(static_wc, fname))
+                        batch_label_clouds[label_name_key] = f"wordclouds/{fname}"
+                except Exception:
+                    batch_label_clouds = {}
+                try:
+                    import pandas as pd
+                    export_df = pd.DataFrame(results)[["idx", "text", "label_id", "label_name"]]
+                    export_name = f"batch_preds_{ts_id}.csv"
+                    export_path = os.path.join(get_logs_dir(), export_name)
+                    export_df.to_csv(export_path, index=False)
+                except Exception:
+                    export_name = None
+                return render_template(
+                    "index.html",
+                    active_tab="batch",
+                    batch_results=results,
+                    recent_history=recent_history,
+                    batch_wordcloud=batch_wc_path,
+                    batch_label_ratios=batch_label_ratios,
+                    batch_label_clouds=batch_label_clouds,
+                    batch_texts_by_label=texts_by_label,
+                    batch_download=export_name,
+                    batch_done=True,
+                    home_stats=stats,
+                    logo_path=_get_logo_path(),
+                )
+            flash("请输入文本或上传文件")
+            return redirect(url_for("index", tab=active_tab))
+        if active_tab == "history":
+            import csv
+            log_path = os.path.join(get_logs_dir(), "pred_logs.csv")
+            rows = []
+            if os.path.isfile(log_path):
+                with open(log_path, "r", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    for r in reader:
+                        r = dict(r)
+                        r.setdefault("timestamp", "")
+                        for key in ("timestamp", "idx", "text", "label_id", "label_name"):
+                            if r.get(key) is None:
+                                r[key] = ""
+                            else:
+                                r[key] = str(r[key])
+                        rows.append(r)
+            q = request.args.get("q", "").strip()
+            label = request.args.get("label", "").strip()
+            start = request.args.get("start", "").strip()
+            end = request.args.get("end", "").strip()
+            try:
+                per_page = max(1, min(200, int(request.args.get("per_page", "20"))))
+            except Exception:
+                per_page = 20
+            try:
+                page = max(1, int(request.args.get("page", "1")))
+            except Exception:
+                page = 1
+            def parse_ts(ts: str):
+                try:
+                    return datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    return None
+            label_options = sorted({r.get("label_name", "") for r in rows if r.get("label_name")})
+            filtered = rows
+            if q:
+                q_low = q.lower()
+                filtered = [r for r in filtered if q_low in r.get("text", "").lower()]
+            if label:
+                filtered = [r for r in filtered if r.get("label_name") == label or r.get("label_id") == label]
+            if start:
+                try:
+                    start_dt = datetime.strptime(start, "%Y-%m-%d")
+                except Exception:
+                    start_dt = None
+                if start_dt:
+                    filtered = [r for r in filtered if (parse_ts(r.get("timestamp", "")) or datetime.min) >= start_dt]
+            if end:
+                try:
+                    end_dt = datetime.strptime(end, "%Y-%m-%d")
+                except Exception:
+                    end_dt = None
+                if end_dt:
+                    end_dt = end_dt.replace(hour=23, minute=59, second=59)
+                    filtered = [r for r in filtered if (parse_ts(r.get("timestamp", "")) or datetime.min) <= end_dt]
+            filtered.sort(key=lambda r: (parse_ts(r.get("timestamp", "")) or datetime.min), reverse=True)
+            from collections import defaultdict
+            date_to_label_counts = defaultdict(lambda: defaultdict(int))
+            label_totals = defaultdict(int)
+            labels_set = set()
+            for r in filtered:
+                dt = parse_ts(r.get("timestamp", ""))
+                if not dt:
+                    continue
+                dkey = dt.strftime("%Y-%m-%d")
+                lname = r.get("label_name") or str(r.get("label_id") or "")
+                if not lname:
+                    continue
+                labels_set.add(lname)
+                date_to_label_counts[dkey][lname] += 1
+                label_totals[lname] += 1
+            trend_dates = sorted(date_to_label_counts.keys())
+            trend_labels = sorted(labels_set)
+            trend_matrix = []
+            for lname in trend_labels:
+                series = [int(date_to_label_counts[d].get(lname, 0)) for d in trend_dates]
+                trend_matrix.append(series)
+            total_labels = trend_labels
+            total_values = [int(label_totals.get(l, 0)) for l in total_labels]
+            total = len(filtered)
+            pages = max(1, (total + per_page - 1) // per_page)
+            if page > pages:
+                page = pages
+            start_idx = (page - 1) * per_page
+            end_idx = start_idx + per_page
+            history = filtered[start_idx:end_idx]
+            stats = _get_home_stats()
+            return render_template(
+                "index.html",
+                active_tab=active_tab,
+                history=history,
+                history_all=filtered,
+                recent_history=recent_history,
+                home_stats=stats,
+                q=q,
+                label=label,
+                label_options=label_options,
+                start=start,
+                end=end,
+                page=page,
+                pages=pages,
+                per_page=per_page,
+                total=total,
+                history_trend_dates=trend_dates,
+                history_trend_labels=trend_labels,
+                history_trend_matrix=trend_matrix,
+                history_total_labels=total_labels,
+                history_total_values=total_values,
+                logo_path=_get_logo_path(),
+            )
+        if active_tab == "eval":
+            import pandas as pd
+            from sklearn.metrics import confusion_matrix, classification_report
+            cm = None
+            cm_labels = None
+            cm_max = None
+            eval_report_text = None
+            if request.method == "POST":
+                file = request.files.get("eval_file")
+                if not file or not file.filename:
+                    flash("请上传包含 text 与 label 列的 CSV 文件")
+                    return redirect(url_for("index", tab="eval"))
+                try:
+                    df = _load_eval_df(file)
+                except Exception as e:
+                    flash(f"文件解析失败: {e}")
+                    return redirect(url_for("index", tab="eval"))
+                if "text" not in df.columns:
+                    flash("CSV 需包含 text 列")
+                    return redirect(url_for("index", tab="eval"))
+                if "label" in df.columns:
+                    label_col = "label"
+                elif "label_name" in df.columns:
+                    label_col = "label_name"
+                else:
+                    flash("CSV 需包含 label 或 label_name 列")
+                    return redirect(url_for("index", tab="eval"))
+                texts = df["text"].astype(str).tolist()
+                id2 = display_id2label or (getattr(model.config, "id2label", None) or {})
+                label2 = getattr(model.config, "label2id", None) or {v: int(k) for k, v in id2.items()}
+                num_labels = (len(id2) if isinstance(id2, dict) and id2 else None)
+                norm_map = {}
+                def _add_alias(name, idx):
+                    try:
+                        key = str(name).strip().lower()
+                        if key:
+                            norm_map[key] = int(idx)
+                    except Exception:
+                        pass
+                for k, v in (label2.items() if isinstance(label2, dict) else []):
+                    _add_alias(k, v)
+                for i, name in (id2.items() if isinstance(id2, dict) else []):
+                    _add_alias(name, i)
+                for i, name in (display_id2label.items() if isinstance(display_id2label, dict) else []):
+                    _add_alias(name, i)
+                raw_vals = df[label_col].tolist()
+                raw_strs = ["" if pd.isna(v) else str(v).strip() for v in raw_vals]
+                digit_vals = [int(s) for s in raw_strs if s.isdigit()]
+                is_one_based = False
+                if num_labels and digit_vals:
+                    s = set(digit_vals)
+                    if (0 not in s) and (min(s, default=1) == 1) and (max(s, default=1) == num_labels):
+                        is_one_based = True
+                y_true = []
+                unknown_labels = []
+                for vs in raw_strs:
+                    if not vs:
+                        y_true.append(0)
+                        continue
+                    if vs.isdigit():
+                        vi = int(vs)
+                        if is_one_based:
+                            vi = vi - 1
+                        if (num_labels is not None) and (vi < 0 or vi >= num_labels):
+                            unknown_labels.append(vs)
+                            continue
+                        y_true.append(vi)
+                    else:
+                        key = vs.lower()
+                        if key in norm_map:
+                            y_true.append(norm_map[key])
+                        else:
+                            unknown_labels.append(vs)
+                if unknown_labels:
+                    sample = ", ".join(list(dict.fromkeys(unknown_labels))[:5])
+                    expect_keys = ", ".join(list(norm_map.keys())[:10])
+                    flash(f"发现未知标签，共 {len(unknown_labels)} 个。例如: {sample}。请确保与 label2id 的键一致（可用键: {expect_keys} ...）")
+                    return redirect(url_for("index", tab="eval"))
+                y_pred = predict_texts(model, tokenizer, texts, ProjectConfig.max_length)
+                label_ids = (list(range(num_labels)) if num_labels else sorted(set(y_true) | set(map(int, y_pred))))
+                cm = confusion_matrix(y_true, y_pred, labels=label_ids)
+                cm_labels = [display_id2label.get(int(i), str(int(i))) for i in label_ids]
+                cm_max = int(cm.sum(axis=1).max()) if cm.size else 0
+                eval_report_text = classification_report(
+                    y_true,
+                    y_pred,
+                    labels=label_ids,
+                    target_names=cm_labels,
+                    digits=4,
+                    zero_division=0,
+                )
+                logs_dir = get_logs_dir()
+                with open(os.path.join(logs_dir, "eval_report.txt"), "w", encoding="utf-8") as f:
+                    f.write(eval_report_text)
+            stats = _get_home_stats()
+            return render_template(
+                "index.html",
+                active_tab=active_tab,
+                recent_history=recent_history,
+                home_stats=stats,
+                logo_path=_get_logo_path(),
+                cm=(cm.tolist() if cm is not None else None),
+                cm_labels=cm_labels,
+                cm_max=cm_max,
+                eval_report_text=eval_report_text,
+            )
+        stats = _get_home_stats()
+        return render_template("index.html", active_tab=active_tab, history=history, recent_history=recent_history, home_stats=stats, logo_path=_get_logo_path())
+    @app.route("/download_report", methods=["GET"])
+    def download_report():
+        logs_dir = get_logs_dir()
+        path = os.path.join(logs_dir, "eval_report.txt")
+        if not os.path.isfile(path):
+            flash("暂无可下载的评测报告，请先在评测页上传数据评测。")
+            return redirect(url_for("index", tab="eval"))
+        return send_from_directory(logs_dir, "eval_report.txt", as_attachment=True)
+    def _delete_history_row(timestamp: str, idx: str, text: str) -> int:
+        import csv
+        logs_dir = get_logs_dir()
+        log_path = os.path.join(logs_dir, "pred_logs.csv")
+        if not os.path.isfile(log_path):
+            return 0
+        tmp_path = os.path.join(logs_dir, "pred_logs.tmp.csv")
+        deleted = 0
+        with open(log_path, "r", encoding="utf-8", newline="") as src, \
+             open(tmp_path, "w", encoding="utf-8", newline="") as dst:
+            reader = csv.DictReader(src)
+            fieldnames = ["timestamp", "idx", "text", "label_id", "label_name", "elapsed_ms", "confidence"]
+            writer = csv.DictWriter(dst, fieldnames=fieldnames)
+            writer.writeheader()
+            for r in reader:
+                r_ts = str(r.get("timestamp", ""))
+                r_idx = str(r.get("idx", ""))
+                r_text = str(r.get("text", ""))
+                if r_ts == str(timestamp) and r_idx == str(idx) and r_text == str(text):
+                    deleted += 1
+                    continue
+                writer.writerow({k: r.get(k, "") for k in fieldnames})
+        try:
+            os.replace(tmp_path, log_path)
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        return deleted
+    def _clear_history_log() -> None:
+        import csv
+        logs_dir = get_logs_dir()
+        log_path = os.path.join(logs_dir, "pred_logs.csv")
+        os.makedirs(logs_dir, exist_ok=True)
+        with open(log_path, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["timestamp", "idx", "text", "label_id", "label_name", "elapsed_ms", "confidence"])
+            writer.writeheader()
+    @app.route("/history/delete", methods=["POST"])
+    def history_delete():
+        ts = request.form.get("timestamp", "")
+        idx = request.form.get("idx", "")
+        text = request.form.get("text", "")
+        n = _delete_history_row(ts, idx, text)
+        if n:
+            flash("已删除 1 条记录")
+        else:
+            flash("未找到要删除的记录")
+        return redirect(url_for("index", tab="history"))
+    @app.route("/history/clear", methods=["POST"])
+    def history_clear():
+        _clear_history_log()
+        flash("已清空历史记录")
+        return redirect(url_for("index", tab="history"))
+    @app.route("/download_batch/<path:filename>")
+    def download_batch(filename: str):
+        logs_dir = get_logs_dir()
+        safe_path = os.path.join(logs_dir, os.path.basename(filename))
+        if not os.path.isfile(safe_path):
+            flash("文件不存在或已删除")
+            return redirect(url_for("index", tab="batch"))
+        return send_from_directory(logs_dir, os.path.basename(filename), as_attachment=True)
+    return app
+if __name__ == "__main__":
+    app = create_app()
+    app.run(host="0.0.0.0", port=5000, debug=True)
+import logging
+import os
+import random
+from typing import Optional
+import numpy as np
+try:
+    import torch
+except Exception:  
+    torch = None  
+def set_global_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    if torch is not None:
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+def get_device() -> str:
+    if torch is None:
+        return "cpu"
+    if torch.cuda.is_available():
+        return "cuda"
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+def init_logging() -> None:
+    logging.basicConfig(
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        level=logging.INFO,
+    )
+def ensure_dir(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+def get_project_root() -> str:
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+def to_abs_path(path: str) -> str:
+    if os.path.isabs(path):
+        return path
+    return os.path.abspath(os.path.join(get_project_root(), path))
+def ensure_file_exists(path: str) -> None:
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Required file not found: {path}")
+def ensure_dataset_splits_exist(dataset_dir: str) -> None:
+    for name in ("train.csv", "dev.csv", "test.csv"):
+        ensure_file_exists(os.path.join(dataset_dir, name))
+def get_logs_dir() -> str:
+    root = get_project_root()
+    logs = os.path.join(root, "outputs", "web_logs")
+    ensure_dir(logs)
+    return logs
+import argparse
+import os
+import logging
+from typing import Dict, Any, Optional, List
+import numpy as np
+import torch
+from transformers import (
+    AutoTokenizer,
+    AutoModelForSequenceClassification,
+    TrainingArguments,
+    Trainer,
+    DataCollatorWithPadding,
+    set_seed,
+    EarlyStoppingCallback,
+)
+try:
+    from .config import ProjectConfig
+    from .data import load_csv_splits, build_tokenize_fn, build_tokenize_fn_wordseg
+    from .metrics import compute_classification_metrics
+    from .utils import to_abs_path, ensure_dir, init_logging, set_global_seed
+except Exception:  
+    import sys
+    sys.path.append(os.path.dirname(os.path.dirname(__file__)))
+    from src.config import ProjectConfig
+    from src.data import load_csv_splits, build_tokenize_fn, build_tokenize_fn_wordseg
+    from src.metrics import compute_classification_metrics
+    from src.utils import to_abs_path, ensure_dir, init_logging, set_global_seed
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Train Chinese BERT sentiment classifier")
+    parser.add_argument("--model_name", type=str, default=ProjectConfig.model_name)
+    parser.add_argument("--dataset_dir", type=str, default=ProjectConfig.dataset_dir)
+    parser.add_argument("--output_dir", type=str, default=ProjectConfig.output_dir)
+    parser.add_argument("--max_length", type=int, default=ProjectConfig.max_length)
+    parser.add_argument("--batch_size", type=int, default=ProjectConfig.batch_size)
+    parser.add_argument("--num_epochs", type=int, default=ProjectConfig.num_epochs)
+    parser.add_argument("--lr", type=float, default=ProjectConfig.lr)
+    parser.add_argument("--weight_decay", type=float, default=ProjectConfig.weight_decay)
+    parser.add_argument("--warmup_ratio", type=float, default=ProjectConfig.warmup_ratio)
+    parser.add_argument("--seed", type=int, default=ProjectConfig.seed)
+    parser.add_argument("--fp16", action="store_true", default=ProjectConfig.fp16)
+    parser.add_argument("--bf16", action="store_true", default=ProjectConfig.bf16)
+    parser.add_argument("--eval_strategy", type=str, default=ProjectConfig.eval_strategy)
+    parser.add_argument("--save_strategy", type=str, default=ProjectConfig.save_strategy)
+    parser.add_argument("--save_total_limit", type=int, default=ProjectConfig.save_total_limit)
+    parser.add_argument("--metric_for_best_model", type=str, default=ProjectConfig.metric_for_best_model)
+    parser.add_argument(
+        "--greater_is_better",
+        type=lambda x: str(x).lower() in ("1", "true", "t", "yes", "y"),
+        default=ProjectConfig.greater_is_better,
+        help="Whether a higher metric is better for model selection (true/false)",
+    )
+    parser.add_argument("--logging_steps", type=int, default=ProjectConfig.logging_steps)
+    parser.add_argument("--gradient_accumulation", type=int, default=ProjectConfig.gradient_accumulation)
+    parser.add_argument("--push_to_hub", action="store_true", default=ProjectConfig.push_to_hub)
+    parser.add_argument("--hub_model_id", type=str, default=ProjectConfig.hub_model_id)
+    parser.add_argument("--tokenize_by_word", action="store_true", default=ProjectConfig.tokenize_by_word)
+    parser.add_argument("--segmenter", type=str, default=ProjectConfig.segmenter)
+    parser.add_argument("--tune", action="store_true", default=ProjectConfig.tune)
+    parser.add_argument("--tune_trials", type=int, default=ProjectConfig.tune_trials)
+    parser.add_argument("--tune_max_epochs", type=int, default=ProjectConfig.tune_max_epochs)
+    parser.add_argument("--tune_include_lr", action="store_true", default=ProjectConfig.tune_include_lr)
+    return parser.parse_args()
+def build_trainer(args: argparse.Namespace, *, override_epochs: Optional[float] = None, output_dir_override: Optional[str] = None) -> Trainer:
+    abs_output_dir = to_abs_path(output_dir_override or args.output_dir)
+    abs_dataset_dir = to_abs_path(args.dataset_dir)
+    ensure_dir(abs_output_dir)
+    set_global_seed(int(args.seed))
+    set_seed(int(args.seed))
+    def _load_model_and_tokenizer(model_name: str):
+        errors: List[str] = []
+        try:
+            local_path = to_abs_path(model_name)
+            if os.path.isdir(local_path):
+                tok = AutoTokenizer.from_pretrained(local_path, use_fast=True, local_files_only=True)
+                mdl = AutoModelForSequenceClassification.from_pretrained(
+                    local_path,
+                    local_files_only=True,
+                    ignore_mismatched_sizes=True,
+                    num_labels=ProjectConfig.num_labels,
+                    id2label=getattr(ProjectConfig, "id2label", None),
+                    label2id=getattr(ProjectConfig, "label2id", None),
+                )
+                return tok, mdl
+        except Exception as e0:
+            logging.warning(f"Failed to load local model path '{model_name}': {e0}")
+            errors.append(str(e0))
+        try:
+            tok = AutoTokenizer.from_pretrained(model_name, use_fast=True)
+            mdl = AutoModelForSequenceClassification.from_pretrained(
+                model_name,
+                num_labels=ProjectConfig.num_labels,
+                id2label=getattr(ProjectConfig, "id2label", None),
+                label2id=getattr(ProjectConfig, "label2id", None),
+            )
+            return tok, mdl
+        except Exception as e:
+            logging.warning(f"Failed to download model/tokenizer from hub: {e}")
+            errors.append(str(e))
+        best_dir_try = os.path.join(abs_output_dir, "best")
+        if os.path.isdir(best_dir_try):
+            try:
+                tok = AutoTokenizer.from_pretrained(best_dir_try, use_fast=True, local_files_only=True)
+                mdl = AutoModelForSequenceClassification.from_pretrained(best_dir_try, local_files_only=True)
+                cfg = getattr(mdl, "config", None)
+                if cfg is not None:
+                    cfg.num_labels = ProjectConfig.num_labels
+                    cfg.id2label = getattr(ProjectConfig, "id2label", None)
+                    cfg.label2id = getattr(ProjectConfig, "label2id", None)
+                return tok, mdl
+            except Exception as e2:
+                logging.warning(f"Failed to load local best checkpoint: {e2}")
+                errors.append(str(e2))
+        try:
+            tok = AutoTokenizer.from_pretrained(model_name, use_fast=True, local_files_only=True)
+            mdl = AutoModelForSequenceClassification.from_pretrained(
+                model_name,
+                local_files_only=True,
+                num_labels=ProjectConfig.num_labels,
+                id2label=getattr(ProjectConfig, "id2label", None),
+                label2id=getattr(ProjectConfig, "label2id", None),
+            )
+            return tok, mdl
+        except Exception as e3:
+            errors.append(str(e3))
+            raise RuntimeError(
+                "Unable to load the pretrained model/tokenizer. "
+                "Please set ProjectConfig.model_name to a local directory with config.json & tokenizer files, "
+                "or ensure network access to huggingface.co (or set HF_ENDPOINT to a mirror).\n"
+                + "Last errors: " + " | ".join(errors[:3])
+            )
+    tokenizer, model = _load_model_and_tokenizer(args.model_name)
+    ds = load_csv_splits(abs_dataset_dir)
+    if bool(getattr(args, "tokenize_by_word", False)):
+        tokenize_fn = build_tokenize_fn_wordseg(tokenizer, int(args.max_length), ProjectConfig.text_column, getattr(args, "segmenter", "jieba"))
+    else:
+        tokenize_fn = build_tokenize_fn(tokenizer, int(args.max_length), ProjectConfig.text_column)
+    ds_tokenized = ds.map(tokenize_fn, batched=True, remove_columns=[ProjectConfig.text_column])
+    label_col = getattr(ProjectConfig, "label_column", "label")
+    if label_col in ds_tokenized["train"].column_names and label_col != "labels":
+        ds_tokenized = ds_tokenized.rename_column(label_col, "labels")
+    data_collator = DataCollatorWithPadding(tokenizer=tokenizer)
+    training_args = TrainingArguments(
+        output_dir=abs_output_dir,
+        per_device_train_batch_size=int(args.batch_size),
+        per_device_eval_batch_size=int(args.batch_size),
+        learning_rate=float(args.lr),
+        weight_decay=float(args.weight_decay),
+        warmup_ratio=float(args.warmup_ratio),
+        num_train_epochs=(float(override_epochs) if override_epochs is not None else float(args.num_epochs)),
+        evaluation_strategy=str(args.eval_strategy),
+        save_strategy=str(args.save_strategy),
+        save_total_limit=int(args.save_total_limit),
+        metric_for_best_model=str(args.metric_for_best_model),
+        greater_is_better=bool(args.greater_is_better),
+        load_best_model_at_end=True,
+        logging_steps=int(args.logging_steps),
+        gradient_accumulation_steps=int(args.gradient_accumulation),
+        fp16=bool(args.fp16),
+        bf16=bool(args.bf16),
+        report_to=["none"],
+        push_to_hub=bool(args.push_to_hub),
+        hub_model_id=args.hub_model_id,
+        save_safetensors=False,
+    )
+    def compute_metrics_fn(eval_pred) -> Dict[str, float]:
+        logits, labels = eval_pred
+        if isinstance(logits, (list, tuple)):
+            logits = logits[0]
+        preds = np.asarray(logits)
+        labels = np.asarray(labels)
+        return compute_classification_metrics(preds, labels)
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        train_dataset=ds_tokenized["train"],
+        eval_dataset=ds_tokenized.get("validation") or ds_tokenized["train"],
+        tokenizer=tokenizer,
+        data_collator=data_collator,
+        compute_metrics=compute_metrics_fn,
+        callbacks=[EarlyStoppingCallback(early_stopping_patience=2)],
+    )
+    return trainer
+def _iter_param_grid(args: argparse.Namespace, include_lr: bool) -> List[Dict[str, Any]]:
+    lr_list = [float(args.lr)]
+    if include_lr:
+        lr_list = sorted({float(args.lr), 0.02, 0.01})
+    grid = []
+    for bs in [8, 16, 32]:
+        for wd in [0.0, 0.01, 0.1]:
+            for wr in [0.0, 0.06, 0.1]:
+                for ml in [128, 256]:
+                    for lr in lr_list:
+                        grid.append({
+                            "batch_size": bs,
+                            "weight_decay": wd,
+                            "warmup_ratio": wr,
+                            "max_length": ml,
+                            "lr": lr,
+                        })
+    trials = int(getattr(args, "tune_trials", 0) or 0)
+    if trials and trials < len(grid):
+        import random as _rnd
+        _rnd.seed(int(getattr(args, "seed", 42)))
+        grid = _rnd.sample(grid, trials)
+    return grid
+def run_tuning(args: argparse.Namespace) -> Dict[str, Any]:
+    grid = _iter_param_grid(args, bool(getattr(args, "tune_include_lr", False)))
+    best = {"score": float("-inf"), "params": None}
+    base_out = to_abs_path(args.output_dir)
+    for i, p in enumerate(grid):
+        trial_dir = os.path.join(base_out, f"tune_trial_{i}")
+        os.makedirs(trial_dir, exist_ok=True)
+        class _A:  
+            pass
+        trial_args = argparse.Namespace(**vars(args))
+        trial_args.batch_size = int(p["batch_size"])
+        trial_args.weight_decay = float(p["weight_decay"])
+        trial_args.warmup_ratio = float(p["warmup_ratio"])
+        trial_args.max_length = int(p["max_length"])
+        trial_args.lr = float(p["lr"])
+        tune_epochs = int(getattr(args, "tune_max_epochs", 2) or 2)
+        trainer = build_trainer(trial_args, override_epochs=float(tune_epochs), output_dir_override=trial_dir)
+        trainer.train()
+        metrics = trainer.evaluate()
+        key = str(args.metric_for_best_model)
+        score = float(metrics.get(key, float("-inf")))
+        logging.info({"trial": i, **p, key: score})
+        if score > best["score"]:
+            best = {"score": score, "params": p}
+    if not best["params"]:
+        raise RuntimeError("Tuning did not produce any results.")
+    logging.info({"best_score": best["score"], "best_params": best["params"]})
+    return best["params"]  
+def save_best_checkpoint(trainer: Trainer, output_dir: str) -> str:
+    best_dir = os.path.join(output_dir, "best")
+    ensure_dir(best_dir)
+    trainer.model.save_pretrained(best_dir, safe_serialization=False)
+    if trainer.tokenizer is not None:
+        trainer.tokenizer.save_pretrained(best_dir)
+    config = getattr(trainer.model, "config", None)
+    if config is not None:
+        id2label = getattr(config, "id2label", None)
+        label2id = getattr(config, "label2id", None)
+        if id2label and label2id:
+            try:
+                import json
+                with open(os.path.join(best_dir, "labels.json"), "w", encoding="utf-8") as f:
+                    json.dump({"id2label": id2label, "label2id": label2id}, f, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+    return best_dir
+def main() -> None:
+    init_logging()
+    args = parse_args()
+    if bool(getattr(args, "tune", False)):
+        logging.info("Starting hyperparameter tuning ...")
+        best_params = run_tuning(args)
+        for k, v in best_params.items():
+            setattr(args, k, v)
+    logging.info("Loading trainer and datasets ...")
+    trainer = build_trainer(args)
+    logging.info("Start training ...")
+    trainer.train()
+    logging.info("Evaluating best model ...")
+    metrics = trainer.evaluate()
+    logging.info({k: float(v) for k, v in metrics.items()})
+    best_path = save_best_checkpoint(trainer, to_abs_path(args.output_dir))
+    logging.info(f"Best checkpoint saved to: {best_path}")
+def _build_programmatic_args_for_30() -> argparse.Namespace:
+    cfg = ProjectConfig()
+    return argparse.Namespace(
+        model_name=cfg.model_name,
+        dataset_dir=cfg.dataset_dir,
+        output_dir=cfg.output_dir,
+        max_length=cfg.max_length,
+        batch_size=cfg.batch_size,
+        num_epochs=30,  
+        lr=cfg.lr,
+        weight_decay=cfg.weight_decay,
+        warmup_ratio=cfg.warmup_ratio,
+        seed=cfg.seed,
+        fp16=cfg.fp16,
+        bf16=cfg.bf16,
+        eval_strategy=cfg.eval_strategy,
+        save_strategy=cfg.save_strategy,
+        save_total_limit=cfg.save_total_limit,
+        metric_for_best_model=cfg.metric_for_best_model,
+        greater_is_better=cfg.greater_is_better,
+        logging_steps=cfg.logging_steps,
+        gradient_accumulation=cfg.gradient_accumulation,
+        push_to_hub=cfg.push_to_hub,
+        hub_model_id=cfg.hub_model_id,
+        tokenize_by_word=getattr(cfg, "tokenize_by_word", True),
+        segmenter=getattr(cfg, "segmenter", "jieba"),
+        tune=False,
+        tune_trials=getattr(cfg, "tune_trials", 0),
+        tune_max_epochs=getattr(cfg, "tune_max_epochs", 2),
+        tune_include_lr=getattr(cfg, "tune_include_lr", False),
+    )
+def main_programmatic_30() -> None:
+    init_logging()
+    args = _build_programmatic_args_for_30()
+    logging.info("Loading trainer and datasets (programmatic, 30 epochs)...")
+    trainer = build_trainer(args, override_epochs=30.0)
+    logging.info("Start training (30 epochs)...")
+    trainer.train()
+    logging.info("Evaluating best model ...")
+    metrics = trainer.evaluate()
+    logging.info({k: float(v) for k, v in metrics.items()})
+    best_path = save_best_checkpoint(trainer, to_abs_path(args.output_dir))
+    logging.info(f"Best checkpoint saved to: {best_path}")
+if __name__ == "__main__":
+    main_programmatic_30()
+import argparse
+import json
+import os
+from typing import Dict, Any, List
+def _abs(path: str) -> str:
+    if os.path.isabs(path):
+        return path
+    here = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+    return os.path.abspath(os.path.join(here, path))
+def _load_state(path: str) -> Dict[str, Any]:
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+def _write_csv(log_history: List[Dict[str, Any]], out_dir: str) -> str:
+    import csv
+    csv_path = os.path.join(out_dir, "training_logs.csv")
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["step", "epoch", "loss", "eval_loss", "eval_f1"]) 
+        writer.writeheader()
+        for r in log_history:
+            writer.writerow({
+                "step": r.get("step"),
+                "epoch": r.get("epoch"),
+                "loss": r.get("loss"),
+                "eval_loss": r.get("eval_loss"),
+                "eval_f1": r.get("eval_f1"),
+            })
+    return csv_path
+def _plot(log_history: List[Dict[str, Any]], out_dir: str) -> str:
+    try:
+        import matplotlib.pyplot as plt  
+    except Exception:
+        return ""
+    steps, losses = [], []
+    epochs_f1, f1s = [], []
+    epochs_eloss, eloss = [], []
+    for r in log_history:
+        if "loss" in r and "step" in r:
+            steps.append(int(r.get("step")))
+            losses.append(float(r.get("loss")))
+        if "eval_f1" in r and "epoch" in r:
+            epochs_f1.append(float(r.get("epoch")))
+            f1s.append(float(r.get("eval_f1")))
+        if "eval_loss" in r and "epoch" in r:
+            epochs_eloss.append(float(r.get("epoch")))
+            eloss.append(float(r.get("eval_loss")))
+    if not (steps or epochs_f1 or epochs_eloss):
+        return ""
+    plt.figure(figsize=(9, 4.8))
+    ax1 = plt.gca()
+    if steps:
+        ax1.plot(steps, losses, label="train_loss", color="
+        ax1.set_xlabel("step")
+        ax1.set_ylabel("train_loss")
+    if epochs_f1:
+        ax2 = ax1.twinx()
+        ax2.plot(epochs_f1, f1s, label="eval_f1", color="
+        ax2.set_ylabel("eval_f1")
+    if epochs_eloss:
+        ax3 = ax1.twinx()
+        ax3.spines["right"].set_position(("axes", 1.08))
+        ax3.plot(epochs_eloss, eloss, label="eval_loss", color="
+        ax3.set_ylabel("eval_loss")
+    lines, labels = [], []
+    for ax in plt.gcf().axes:
+        for line in ax.get_lines():
+            lines.append(line)
+        for lab in [l.get_label() for l in ax.get_lines()]:
+            labels.append(lab)
+    if lines:
+        plt.legend(lines, labels, loc="best")
+    plt.title("Training Curves")
+    out_png = os.path.join(out_dir, "training_curves.png")
+    plt.tight_layout()
+    plt.savefig(out_png, dpi=160)
+    plt.close()
+    return out_png
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--checkpoint_dir", type=str, default="")
+    ap.add_argument("--state", type=str, default="")
+    args = ap.parse_args()
+    state_path = args.state
+    if not state_path:
+        if not args.checkpoint_dir:
+            raise SystemExit("Provide --checkpoint_dir or --state")
+        state_path = os.path.join(args.checkpoint_dir, "trainer_state.json")
+    state_path = _abs(state_path)
+    if not os.path.isfile(state_path):
+        raise SystemExit(f"Not found: {state_path}")
+    out_dir = os.path.dirname(state_path)
+    state = _load_state(state_path)
+    log_hist = state.get("log_history", [])
+    _write_csv(log_hist, out_dir)
+    out_png = _plot(log_hist, out_dir)
+    print(out_png or "training_curves.png not generated (matplotlib missing or no logs)")
+if __name__ == "__main__":
+    main()
+import os
+import logging
+from dataclasses import dataclass
+from typing import Dict, List
+import numpy as np
+import pandas as pd
+from datasets import Dataset, DatasetDict
+from sklearn.metrics import accuracy_score, precision_recall_fscore_support
+from transformers import (
+    AutoTokenizer,
+    AutoModelForSequenceClassification,
+    DataCollatorWithPadding,
+    Trainer,
+    TrainingArguments,
+    EarlyStoppingCallback,
+    set_seed,
+)
+@dataclass
+class Params:
+    dataset_dir: str = "data/sample"  
+    text_column: str = "text"
+    label_column: str = "label"
+    local_model_dir: str = "outputs/wwm/best"
+    hub_model_id: str = "bert-base-chinese"  
+    num_labels: int = 3
+    id2label: Dict[int, str] = None  
+    label2id: Dict[str, int] = None  
+    output_dir: str = "outputs/new_train"
+    max_length: int = 256
+    batch_size: int = 16
+    num_epochs: int = 3
+    lr: float = 2e-5
+    weight_decay: float = 0.01
+    warmup_ratio: float = 0.06
+    seed: int = 42
+    logging_steps: int = 50
+    save_total_limit: int = 2
+    metric_for_best_model: str = "f1"
+    greater_is_better: bool = True
+    fp16: bool = False
+    bf16: bool = False
+    def __post_init__(self):
+        if self.id2label is None:
+            self.id2label = {0: "负面", 1: "正面", 2: "中性"}
+        if self.label2id is None:
+            self.label2id = {v: k for k, v in self.id2label.items()}
+P = Params()
+def _abs_path(path: str) -> str:
+    if os.path.isabs(path):
+        return path
+    here = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
+    return os.path.abspath(os.path.join(here, path))
+def _ensure_dir(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+def _init_logging() -> None:
+    logging.basicConfig(
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        level=logging.INFO,
+    )
+def _load_splits(dataset_dir: str, *, text_col: str, label_col: str) -> DatasetDict:
+    def read_csv(path: str) -> Dataset:
+        df = pd.read_csv(path)
+        if text_col not in df.columns:
+            raise ValueError(f"Missing text column: {text_col}")
+        if label_col in df.columns:
+            df[label_col] = df[label_col].astype("int64")
+        return Dataset.from_pandas(df, preserve_index=False)
+    train = read_csv(os.path.join(dataset_dir, "train.csv"))
+    dev = read_csv(os.path.join(dataset_dir, "dev.csv"))
+    test = read_csv(os.path.join(dataset_dir, "test.csv"))
+    return DatasetDict(train=train, validation=dev, test=test)
+def _build_tokenize_fn(tokenizer, *, max_length: int, text_col: str):
+    def fn(batch: Dict[str, List[str]]):
+        return tokenizer(batch[text_col], max_length=max_length, truncation=True, padding=False)
+    return fn
+def _compute_metrics(eval_pred) -> Dict[str, float]:
+    logits, labels = eval_pred
+    if isinstance(logits, (list, tuple)):
+        logits = logits[0]
+    preds = np.asarray(logits).argmax(axis=-1)
+    labels = np.asarray(labels)
+    acc = accuracy_score(labels, preds)
+    p, r, f1, _ = precision_recall_fscore_support(labels, preds, average="macro", zero_division=0)
+    return {"accuracy": float(acc), "precision": float(p), "recall": float(r), "f1": float(f1)}
+def _load_model_and_tokenizer() -> tuple:
+    local_dir = _abs_path(P.local_model_dir)
+    if os.path.isdir(local_dir):
+        tok = AutoTokenizer.from_pretrained(local_dir, use_fast=True, local_files_only=True)
+        mdl = AutoModelForSequenceClassification.from_pretrained(
+            local_dir,
+            local_files_only=True,
+            ignore_mismatched_sizes=True,
+            num_labels=P.num_labels,
+            id2label=P.id2label,
+            label2id=P.label2id,
+        )
+        return tok, mdl
+    tok = AutoTokenizer.from_pretrained(P.hub_model_id, use_fast=True)
+    mdl = AutoModelForSequenceClassification.from_pretrained(
+        P.hub_model_id,
+        num_labels=P.num_labels,
+        id2label=P.id2label,
+        label2id=P.label2id,
+    )
+    return tok, mdl
+def main() -> None:
+    _init_logging()
+    set_seed(P.seed)
+    abs_output = _abs_path(P.output_dir)
+    abs_dataset = _abs_path(P.dataset_dir)
+    _ensure_dir(abs_output)
+    tokenizer, model = _load_model_and_tokenizer()
+    ds = _load_splits(abs_dataset, text_col=P.text_column, label_col=P.label_column)
+    tokenize_fn = _build_tokenize_fn(tokenizer, max_length=P.max_length, text_col=P.text_column)
+    ds_tok = ds.map(tokenize_fn, batched=True, remove_columns=[P.text_column])
+    if P.label_column in ds_tok["train"].column_names and P.label_column != "labels":
+        ds_tok = ds_tok.rename_column(P.label_column, "labels")
+    data_collator = DataCollatorWithPadding(tokenizer=tokenizer)
+    training_args = TrainingArguments(
+        output_dir=abs_output,
+        per_device_train_batch_size=P.batch_size,
+        per_device_eval_batch_size=P.batch_size,
+        learning_rate=P.lr,
+        weight_decay=P.weight_decay,
+        warmup_ratio=P.warmup_ratio,
+        num_train_epochs=P.num_epochs,
+        evaluation_strategy="epoch",
+        save_strategy="epoch",
+        save_total_limit=P.save_total_limit,
+        metric_for_best_model=P.metric_for_best_model,
+        greater_is_better=P.greater_is_better,
+        load_best_model_at_end=True,
+        logging_steps=P.logging_steps,
+        fp16=P.fp16,
+        bf16=P.bf16,
+        report_to=["none"],
+        save_safetensors=False,
+    )
+    trainer = Trainer(
+        model=model,
+        args=training_args,
+        train_dataset=ds_tok["train"],
+        eval_dataset=ds_tok.get("validation") or ds_tok["train"],
+        tokenizer=tokenizer,
+        data_collator=data_collator,
+        compute_metrics=_compute_metrics,
+        callbacks=[EarlyStoppingCallback(early_stopping_patience=2)],
+    )
+    logging.info("Start training ...")
+    trainer.train()
+    logging.info("Evaluating best model ...")
+    metrics = trainer.evaluate()
+    logging.info({k: float(v) for k, v in metrics.items()})
+    best_dir = os.path.join(abs_output, "best")
+    _ensure_dir(best_dir)
+    trainer.model.save_pretrained(best_dir, safe_serialization=False)
+    if trainer.tokenizer is not None:
+        trainer.tokenizer.save_pretrained(best_dir)
+    try:
+        import json
+        with open(os.path.join(best_dir, "labels.json"), "w", encoding="utf-8") as f:
+            json.dump({"id2label": P.id2label, "label2id": P.label2id}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    try:
+        import csv
+        log_hist = getattr(trainer.state, "log_history", None) or []
+        csv_path = os.path.join(abs_output, "training_logs.csv")
+        with open(csv_path, "w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["step", "epoch", "loss", "eval_loss", "eval_f1"]) 
+            writer.writeheader()
+            for r in log_hist:
+                writer.writerow({
+                    "step": r.get("step"),
+                    "epoch": r.get("epoch"),
+                    "loss": r.get("loss"),
+                    "eval_loss": r.get("eval_loss"),
+                    "eval_f1": r.get("eval_f1"),
+                })
+        try:
+            import matplotlib.pyplot as plt  
+            steps, losses = [], []
+            epochs_f1, f1s = [], []
+            epochs_eloss, eloss = [], []
+            for r in log_hist:
+                if "loss" in r and "step" in r:
+                    steps.append(int(r.get("step")))
+                    losses.append(float(r.get("loss")))
+                if "eval_f1" in r and "epoch" in r:
+                    epochs_f1.append(float(r.get("epoch")))
+                    f1s.append(float(r.get("eval_f1")))
+                if "eval_loss" in r and "epoch" in r:
+                    epochs_eloss.append(float(r.get("epoch")))
+                    eloss.append(float(r.get("eval_loss")))
+            if steps or epochs_f1:
+                plt.figure(figsize=(9, 4.8))
+                ax1 = plt.gca()
+                if steps:
+                    ax1.plot(steps, losses, label="train_loss", color="
+                    ax1.set_xlabel("step")
+                    ax1.set_ylabel("train_loss")
+                if epochs_f1:
+                    ax2 = ax1.twinx()
+                    ax2.plot(epochs_f1, f1s, label="eval_f1", color="
+                    ax2.set_ylabel("eval_f1")
+                if epochs_eloss:
+                    ax3 = ax1.twinx()
+                    ax3.spines["right"].set_position(("axes", 1.08))
+                    ax3.plot(epochs_eloss, eloss, label="eval_loss", color="
+                    ax3.set_ylabel("eval_loss")
+                plt.title("Training Curves")
+                lines, labels = [], []
+                for ax in plt.gcf().axes:
+                    for line in ax.get_lines():
+                        lines.append(line)
+                    for lab in [l.get_label() for l in ax.get_lines()]:
+                        labels.append(lab)
+                if lines:
+                    plt.legend(lines, labels, loc="best")
+                out_png = os.path.join(abs_output, "training_curves.png")
+                plt.tight_layout()
+                plt.savefig(out_png, dpi=160)
+                plt.close()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    logging.info(f"Best checkpoint saved to: {best_dir}")
+if __name__ == "__main__":
+    main()
